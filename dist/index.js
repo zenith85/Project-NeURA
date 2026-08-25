@@ -553,8 +553,8 @@ async function startInteractive(options) {
     let exitArmed = false;
     let removeKeys = () => undefined;
     setTerminalTitle(sessionOptions);
-    printWelcome(sessionOptions);
     await maybeNotifyUpdate(sessionOptions);
+    const stopWelcomeAnimation = printWelcome(sessionOptions);
     removeKeys = installInteractiveKeys({
         isRunning: () => Boolean(activeAbort),
         cancel: () => { activeAbort?.abort(); printWarn("Request cancelled."); exitArmed = false; },
@@ -573,6 +573,7 @@ async function startInteractive(options) {
             const answer = await prompt.question(promptLabel());
             if (answer === undefined)
                 return;
+            stopWelcomeAnimation();
             const line = answer.trim();
             exitArmed = false;
             if (!line)
@@ -2144,41 +2145,94 @@ function createMarkdownStreamer() {
 // ── Spinner & activity ────────────────────────────────────────────────────────
 const spinnerWords = ["Simmering", "Sautéing", "Marinating", "Whisking", "Brewing", "Steeping", "Roasting", "Pondering", "Noodling", "Percolating", "Synthesising", "Reasoning"];
 const doneWords = ["Distilled", "Synthesised", "Rendered", "Refined", "Crystallised", "Computed", "Resolved", "Calibrated", "Processed", "Analysed", "Compiled", "Derived"];
+const robotFrames = [
+    [
+        "            o",
+        "            │",
+        "  o╭─────────╮o",
+        "   │  ◕   ◕  │",
+        "   ╰─────────╯",
+        "    _│     │_"
+    ],
+    [
+        "            o",
+        "            │",
+        "  o╭─────────╮o",
+        "   │  ─   ─  │",
+        "   ╰─────────╯",
+        "    _│     │_"
+    ]
+];
 function startActivity(_label, _message) {
     if (!output.isTTY)
         return { stop: () => undefined };
     const startedAt = Date.now();
     const word = spinnerWords[Math.floor(Math.random() * spinnerWords.length)];
-    const eyeFrames = ["[◔~◔]", "[◕~◔]", "[◔~◕]", "[◕~◕]", "[◔~◔]"];
-    let frame = 0, stopped = false;
+    const lineCount = robotFrames[0].length;
+    let frame = 0;
+    let stopped = false;
+    let drawn = false;
     const render = () => {
         if (spinnerPaused || stopped)
             return;
-        const secs = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-        const glyph = `${c.yellow}${eyeFrames[frame % eyeFrames.length]}${c.reset}`;
-        output.write(`\r${glyph} ${c.bold}${word}…${c.reset} ${c.gray}(esc to cancel · ${secs}s)${c.reset}\x1b[K`);
+        const lines = robotFrames[frame % robotFrames.length];
+        // Move back to the first line of the previous robot.
+        if (drawn && lineCount > 1) {
+            output.write(`\x1b[${lineCount - 1}A`);
+        }
+        for (let i = 0; i < lines.length; i++) {
+            output.write(`\r\x1b[2K${c.cyan}${lines[i]}${c.reset}`);
+            if (i < lines.length - 1) {
+                output.write("\n");
+            }
+        }
+        // Return cursor to the robot's first line.
+        if (lineCount > 1) {
+            output.write(`\x1b[${lineCount - 1}A\r`);
+        }
+        drawn = true;
         frame++;
     };
+    let timer;
+    const schedule = () => {
+        if (stopped)
+            return;
+        timer = setTimeout(() => {
+            render();
+            schedule();
+        }, 220 + Math.floor(Math.random() * 480));
+    };
     render();
-    const interval = setInterval(render, 350);
-    return { stop() { if (stopped)
-            return; stopped = true; clearInterval(interval); output.write("\r\x1b[K"); } };
+    schedule();
+    return {
+        stop() {
+            if (stopped)
+                return;
+            stopped = true;
+            if (timer)
+                clearTimeout(timer);
+            // Move to the bottom of the robot.
+            if (drawn && lineCount > 1) {
+                output.write(`\x1b[${lineCount - 1}B`);
+            }
+            // Clear every robot line.
+            for (let i = 0; i < lineCount; i++) {
+                output.write("\r\x1b[2K");
+                if (i < lineCount - 1) {
+                    output.write("\x1b[1A");
+                }
+            }
+            output.write("\r");
+        }
+    };
 }
-// ── UI helpers ────────────────────────────────────────────────────────────────
+// UI helpers ────────────────────────────────────────────────────────────────
 function printWelcome(options) {
     const keyStatus = options.apiKey ? "key set" : "no key";
     const approval = options.yes ? "auto-approve" : "approval required";
     const skillNote = loadedSkills.length ? ` · ${loadedSkills.length} skill(s)` : "";
     const memNote = memoryContext ? ` · memory loaded` : "";
-    const robot = [
-        `${c.cyan}  ╔═════╗  ${c.reset}`,
-        `${c.cyan}  ║ ◉ ◉ ║  ${c.reset}`,
-        `${c.cyan}  ║  ▲  ║  ${c.reset}`,
-        `${c.cyan}  ║╰───╯║  ${c.reset}`,
-        `${c.cyan}  ╚══╤══╝  ${c.reset}`,
-        `${c.cyan}   ┌─┴─┐   ${c.reset}`,
-        `${c.cyan}   └───┘   ${c.reset}`
-    ];
+    const robot = robotFrames[0].map(line => `${c.cyan}${line}${c.reset}`);
     const info = [
         "",
         `${c.cyan}[◉_◉]${c.reset} ${c.bold}Welcome to NeURA${c.reset} ${c.gray}v0.1.0${c.reset}`,
@@ -2189,8 +2243,39 @@ function printWelcome(options) {
         `${c.gray}cwd:  ${c.reset} ${cwd}`
     ];
     console.log("");
-    for (let i = 0; i < robot.length; i++)
-        console.log(`${robot[i]}${info[i] ? `  ${info[i]}` : ""}`);
+    for (const line of robot)
+        console.log(line);
+    for (const line of info)
+        console.log(line);
+    output.write("\x1b7");
+    let frame = 0;
+    let timer;
+    const terminalColumns = Math.max(1, output.columns ?? 80);
+    const blockLineCount = [...robot, ...info].reduce((count, line) => count + Math.max(1, Math.ceil(displayWidth(line) / terminalColumns)), 0);
+    const renderWelcomeFrame = () => {
+        if (!output.isTTY)
+            return;
+        frame = (frame + 1) % robotFrames.length;
+        const lines = robotFrames[frame].map(line => `${c.cyan}${line}${c.reset}`);
+        output.write("\x1b8");
+        output.write(`\x1b[${blockLineCount}A`);
+        for (const line of [...lines, ...info]) {
+            output.write(`\r\x1b[2K${line}\n`);
+        }
+        output.write("\x1b8");
+    };
+    const schedule = () => {
+        timer = setTimeout(() => {
+            renderWelcomeFrame();
+            schedule();
+        }, 220 + Math.floor(Math.random() * 480));
+    };
+    if (output.isTTY)
+        schedule();
+    return () => {
+        if (timer)
+            clearTimeout(timer);
+    };
 }
 function printUsage() {
     printHeader("Usage");
