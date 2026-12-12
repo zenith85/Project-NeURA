@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 
-import { exec } from "node:child_process";
+import * as chatgpt from "./chatgpt.js";
+import { nativeInstalled, nativeVoice, spokenText, installedStyles, spokenStyle, voiceAction, voiceLabel } from "./nativeVoice.js";
+import * as speech from "./speech.js";
+import { exec, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -14,7 +17,7 @@ const execAsync = promisify(exec);
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-type Provider = "anthropic" | "ollama" | "openai";
+type Provider = "anthropic" | "ollama" | "openai" | "chatgpt";
 type Role = "system" | "user" | "assistant" | "tool";
 
 type ToolCall = {
@@ -22,7 +25,7 @@ type ToolCall = {
   function: { name: string; arguments: Record<string, unknown> };
 };
 
-type Message = {
+export type Message = {
   role: Role;
   content: string;
   tool_calls?: ToolCall[];
@@ -31,6 +34,14 @@ type Message = {
 };
 
 type Config = {
+  autoApprove?: boolean;
+  voice?: string;
+  liveVoice?: boolean;
+  cueMode?: "spoken" | "text" | "off";
+  recognizer?: "windows" | "mediapipe" | "whisper";
+  skillsEnabled?: boolean;
+  memoryEnabled?: boolean;
+  profiles?: Partial<Record<Provider, { model: string; host?: string; apiKey?: string }>>;
   provider: Provider;
   model: string;
   host?: string;
@@ -42,7 +53,7 @@ type Config = {
   repoUrl: string;
 };
 
-type CliOptions = Config & { yes: boolean; prompt: string };
+type CliOptions = Config & { yes: boolean; prompt: string; thinkingLabel?: string; onFirstText?: () => void; turnSignal?: AbortSignal };
 
 type ParsedArgs = {
   command: string;
@@ -50,7 +61,7 @@ type ParsedArgs = {
   values: string[];
 };
 
-type ChatResponse = {
+export type ChatResponse = {
   content: string;
   tool_calls?: ToolCall[];
   promptTokens: number;
@@ -82,6 +93,7 @@ const workspaceMemoryPath = path.join(cwd, "NEURA.md");
 
 const providerDefaults: Record<Provider, { model: string; host: string }> = {
   anthropic: { model: "claude-sonnet-4-6", host: "https://api.anthropic.com" },
+  chatgpt:   { model: "auto", host: "https://api.openai.com" },
   openai:    { model: "gpt-4o",            host: "https://api.openai.com" },
   ollama:    { model: "llama3.2:latest",   host: "http://localhost:11434" }
 };
@@ -90,7 +102,6 @@ let loadedSkills: Skill[] = [];
 let activeCheckpoint: Checkpoint | undefined;
 let memoryContext = "";
 const useColor = Boolean(output.isTTY && !process.env.NO_COLOR);
-let spinnerPaused = false;
 
 const c = {
   reset:   useColor ? "\x1b[0m"  : "",
@@ -103,7 +114,7 @@ const c = {
 };
 
 const ignoredDirs = new Set([
-  ".git","node_modules","dist","build",".next",".turbo","coverage","__pycache__",".venv","venv"
+  "$RECYCLE.BIN","System Volume Information",".git","node_modules","dist","build",".next",".turbo","coverage","__pycache__",".venv","venv"
 ]);
 
 // ── Tool Definitions ──────────────────────────────────────────────────────────
@@ -322,11 +333,18 @@ async function chatOllama(
 
 // ── Provider: OpenAI ──────────────────────────────────────────────────────────
 
+function requireOpenAIKey(options: CliOptions) {
+  const host = new URL(options.host ?? providerDefaults.openai.host);
+  if (host.hostname === "api.openai.com" && !options.apiKey?.trim())
+    throw Error("OpenAI API mode needs a key. Use /login in NeURA or neura login in your terminal for ChatGPT.");
+}
+
 async function chatOpenAI(
   options: CliOptions, messages: Message[], signal?: AbortSignal,
   onDelta?: (delta: string, full: string) => void, forceJson = false
 ): Promise<ChatResponse> {
   const host = (options.host ?? providerDefaults.openai.host).replace(/\/$/, "");
+  requireOpenAIKey(options);
   const body: Record<string, unknown> = {
     model: options.model, stream:true, stream_options:{ include_usage:true },
     messages, tools: toolDefinitions
@@ -403,6 +421,7 @@ async function chat(
 ): Promise<ChatResponse> {
   switch (options.provider) {
     case "anthropic": return chatAnthropic(options, messages, signal, onDelta);
+    case "chatgpt": return chatgpt.respond(options.model, messages, toolDefinitions.map(t => ({ type: "function", ...t.function, strict: false })), signal, onDelta);
     case "openai":    return chatOpenAI(options, messages, signal, onDelta, forceJson);
     case "ollama":    return chatOllama(options, messages, signal, onDelta, forceJson);
     default: throw new Error(`Unknown provider: ${options.provider as string}`);
@@ -414,7 +433,8 @@ async function chat(
 async function runAgent(
   options: CliOptions,
   messages = createConversation(),
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onAssistantText?: (text: string) => Promise<void> | void
 ) {
   const { text: promptText, images: promptImages } = await extractInlineImages(options.prompt);
   const userMsg: Message = { role:"user", content:`Workspace: ${cwd}\n\nUser request:\n${promptText}` };
@@ -434,15 +454,18 @@ async function runAgent(
   let repeatFailures = 0;
 
   for (let step = 1; step <= options.maxSteps; step++) {
-    const thinking = startActivity("Thinking", "Processing…");
+    signal?.throwIfAborted();
+    const thinking = startActivity(options.cueMode === "off" ? "" : options.thinkingLabel ?? cues[nextCue++ % cues.length]);
     const stream: { mode:"pending"|"text"|"json"; printed:boolean } = { mode:"pending", printed:false };
     let streamer: { feed(d:string):void; flush():void } | undefined;
 
     const onDelta = (delta: string, full: string) => {
+      if (signal?.aborted) return;
       if (stream.mode === "pending") {
         const lead = full.trimStart()[0];
         if (!lead) return;
         if (lead === "{") { stream.mode = "json"; return; }
+        options.onFirstText?.();
         stream.mode = "text";
         thinking.stop();
         streamer = createMarkdownStreamer();
@@ -453,7 +476,11 @@ async function runAgent(
       if (stream.mode === "text" && streamer) { streamer.feed(delta); stream.printed = true; }
     };
 
-    const response = await chat(options, messages, signal, onDelta, forceJsonNext).finally(() => thinking.stop());
+    const turn = onAssistantText ? messages.map(m => m.role === "system" ? {
+      ...m, content: m.content + "\nVoice conversation: respond naturally in the user's language. Lead with the answer. Keep spoken replies brief unless detail is requested. Avoid reading out URLs, tables or code."
+    } : m) : messages;
+    const response = await chat(options, turn, signal, onDelta, forceJsonNext).finally(() => thinking.stop());
+    signal?.throwIfAborted();
     forceJsonNext = false;
     if (stream.mode === "text" && streamer) streamer.flush();
     totalIn += response.promptTokens;
@@ -468,12 +495,12 @@ async function runAgent(
     if (response.tool_calls?.length) {
       let aborted = false;
       for (const tc of response.tool_calls) {
+        signal?.throwIfAborted();
         const toolName = tc.function.name;
         const toolArgs = normalizeToolArgs(tc.function.arguments);
         printToolCall(toolName, toolArgs);
-        const activity = startActivity("Working", formatToolLabel(toolName, toolArgs));
         const attachments: string[] = [];
-        const result = await runTool(toolName, toolArgs, options, signal, attachments).finally(() => activity.stop());
+        const result = await runTool(toolName, toolArgs, options, signal, attachments);
         if (process.env.NEURA_DEBUG) console.error(`[DEBUG] tool ${toolName}: ${result.slice(0, 200)}`);
         printToolResult(toolName, result);
         if ((toolName === "write_file" || toolName === "edit_file") && !result.startsWith("Error:")) fileWritten = true;
@@ -498,6 +525,7 @@ async function runAgent(
         messages.push({ role:"user", content: fileWriteCorrection(options.prompt) });
         continue;
       }
+      await onAssistantText?.(response.content);
       console.log("");
       printAgentDone(startedAt, totalIn, totalOut);
       return;
@@ -517,9 +545,8 @@ async function runAgent(
 
     if (action.action === "tool") {
       printToolCall(action.tool, action.args);
-      const activity = startActivity("Working", formatToolLabel(action.tool, action.args));
       const attachments: string[] = [];
-      const result = await runTool(action.tool, action.args, options, signal, attachments).finally(() => activity.stop());
+      const result = await runTool(action.tool, action.args, options, signal, attachments);
       printToolResult(action.tool, result);
       if ((action.tool === "write_file" || action.tool === "edit_file") && !result.startsWith("Error:")) fileWritten = true;
       const sig = result.startsWith("Error:") ? `${action.tool}:${result}` : "";
@@ -540,6 +567,7 @@ async function runAgent(
     }
 
     printAssistant(action.message);
+    await onAssistantText?.(action.message);
     console.log("");
     printAgentDone(startedAt, totalIn, totalOut);
     return;
@@ -553,6 +581,7 @@ async function runAgent(
 
 async function startInteractive(options: CliOptions) {
   const prompt = await createSessionPrompt();
+  if (input.isTTY) input.resume();
   let messages = createConversation();
   const checkpoints: Checkpoint[] = [];
   let sessionOptions = { ...options };
@@ -562,7 +591,7 @@ async function startInteractive(options: CliOptions) {
 
   setTerminalTitle(sessionOptions);
   await maybeNotifyUpdate(sessionOptions);
-  const stopWelcomeAnimation = printWelcome(sessionOptions);
+  printWelcome(sessionOptions);
 
   removeKeys = installInteractiveKeys({
     isRunning: () => Boolean(activeAbort),
@@ -579,7 +608,6 @@ async function startInteractive(options: CliOptions) {
     while (true) {
       const answer = await prompt.question(promptLabel());
       if (answer === undefined) return;
-      stopWelcomeAnimation();
       const line = answer.trim();
       exitArmed = false;
       if (!line) continue;
@@ -617,13 +645,28 @@ async function startInteractive(options: CliOptions) {
         continue;
       }
 
-      if (line === "/reconfigure" || line === "/reconfig") {
+      if (line === "/voices") {
         try {
-          await setup();
+          const voice = await pickVoice({question: async q => (await prompt.question(q)) ?? "",close(){}});
+          if (voice !== null) {
+            await saveConfig({...await loadConfig(),voice});
+            sessionOptions.voice = voice;
+            printOk("Spoken replies: " + (voice ?? "Windows default"));
+          }
+        } catch(error) { printWarn(toMessage(error)); }
+        continue;
+      }
+      if (["/setup", "/providers", "/reconfigure", "/reconfig"].includes(line)) {
+        try {
+          const before = await loadConfig();
+          await setup({ question: async q => (await prompt.question(q)) ?? "", close() {} });
           const cfg = await loadConfig();
-          sessionOptions = { ...sessionOptions, ...cfg };
-          loadedSkills = await loadSkills().catch(() => []);
-          memoryContext = await loadMemoryContext().catch(() => "");
+          sessionOptions = { ...sessionOptions, ...cfg,
+            yes: before.autoApprove !== cfg.autoApprove ? !!cfg.autoApprove : sessionOptions.yes };
+
+          loadedSkills = cfg.skillsEnabled === false ? [] : await loadSkills().catch(() => []);
+          memoryContext = cfg.memoryEnabled === false ? "" : await loadMemoryContext().catch(() => "");
+          if (messages[0]?.role === "system") messages[0] = createConversation()[0];
           setTerminalTitle(sessionOptions);
         } catch (e) { printWarn(toMessage(e)); }
         continue;
@@ -642,8 +685,42 @@ async function startInteractive(options: CliOptions) {
         continue;
       }
 
+      if (line === "/status") {
+        printStatus(sessionOptions);
+        continue;
+      }
+      const picker = line.match(/^\/models?(?:\s+(\d+))?$/);
+      if (picker && line !== "/model") {
+        try {
+          const choices = await modelsCommand(sessionOptions);
+          if (!choices?.length) continue;
+          let answer: string | undefined = picker[1];
+          while (true) {
+            const value = answer ?? (await prompt.question("Model number (Enter to cancel): "))?.trim();
+            if (!value || value === "0") break;
+            const choice = /^\d+$/.test(value) ? choices[Number(value) - 1] : undefined;
+            if (!choice) {
+              printWarn("Choose a number from 1 to " + choices.length + ".");
+              answer = undefined;
+              continue;
+            }
+            const cfg = await loadConfig();
+            if (cfg.provider === sessionOptions.provider) cfg.model = choice;
+            else cfg.profiles = { ...cfg.profiles, [sessionOptions.provider]: {
+              ...cfg.profiles?.[sessionOptions.provider], model: choice
+            }};
+            await saveConfig(cfg);
+            sessionOptions.model = choice;
+            setTerminalTitle(sessionOptions);
+            printOk("Model changed to " + choice);
+            break;
+          }
+        } catch (e) { printWarn(toMessage(e)); }
+        continue;
+      }
+
       if (line.startsWith("/")) {
-        const shouldExit = await runInteractiveCommandSafely(line, sessionOptions);
+        const shouldExit = await runInteractiveCommandSafely(line, sessionOptions, messages);
         if (shouldExit) exitInteractive(prompt, removeKeys);
         const cfg = await loadConfig();
         sessionOptions = { ...sessionOptions, ...cfg };
@@ -658,7 +735,7 @@ async function startInteractive(options: CliOptions) {
         await runAgent({ ...sessionOptions, prompt: line }, messages, activeAbort.signal);
       } catch (e) {
         if (isAbortError(e)) printWarn("Request cancelled.");
-        else throw e;
+        else printWarn(toMessage(e));
       } finally {
         activeAbort = undefined;
         activeCheckpoint = undefined;
@@ -693,6 +770,7 @@ function installInteractiveKeys(handlers: { isRunning():boolean; cancel():void; 
   const onKey = (_chunk: string, key: { name?:string; ctrl?:boolean }) => {
     if (key.ctrl && key.name === "c") { handlers.exit(); return; }
     if (key.name !== "escape") return;
+    if (voiceEscape) { voiceEscape(); return; }
     if (handlers.isRunning()) handlers.cancel(); else handlers.armExit();
   };
   input.on("keypress", onKey);
@@ -721,7 +799,7 @@ async function createSessionPrompt(): Promise<SessionPrompt> {
 
           const contPrefix = `${c.gray}…${c.reset} `;
           const hintText = () => {
-            if (buffer.startsWith("/")) return `${c.gray}  /help  /models  /recap  /rewind  /clear  /exit${c.reset}`;
+            if (buffer.startsWith("/")) return `${c.gray}  /status  /setup  /help  /models  /recap  /rewind  /clear  /exit${c.reset}`;
             if (buffer.startsWith("!")) return `${c.gray}  shell: !<command>${c.reset}`;
             if (buffer.startsWith("@")) return `${c.gray}  @<path>  @clip (clipboard image)${c.reset}`;
             return "";
@@ -732,7 +810,7 @@ async function createSessionPrompt(): Promise<SessionPrompt> {
             const physRows = (w:number) => w <= 0 ? 1 : Math.floor((w - 1) / cols) + 1;
             if (cursorPhysRow > 0) output.write(`\x1b[${cursorPhysRow}A`);
             output.write("\r\x1b[J");
-            const lines = buffer.split("\n");
+            const lines = (/api key/i.test(query) ? "*".repeat(buffer.length) : buffer).split("\n");
             const rows = lines.map((ln, i) => i === 0 ? `${query}${ln}` : `${contPrefix}${ln}`);
             const ht = hintText();
             const showHint = !suppressHint && lines.length === 1 && ht !== "";
@@ -811,7 +889,7 @@ async function createSessionPrompt(): Promise<SessionPrompt> {
       if (idx >= answers.length) return undefined;
       output.write(query);
       const a = answers[idx++];
-      output.write(`${a}\n`);
+      if (!/api key/i.test(query)) output.write(`${a}\n`);
       return a;
     },
     close: () => undefined
@@ -820,19 +898,261 @@ async function createSessionPrompt(): Promise<SessionPrompt> {
 
 // ── Interactive commands ──────────────────────────────────────────────────────
 
-async function runInteractiveCommandSafely(line: string, options: CliOptions): Promise<boolean> {
-  try { return await runInteractiveCommand(line, options); }
+async function runInteractiveCommandSafely(line: string, options: CliOptions, messages: Message[]): Promise<boolean> {
+  try { return await runInteractiveCommand(line, options, messages); }
   catch (e) { printWarn(toMessage(e)); return false; }
 }
 
-async function runInteractiveCommand(commandLine: string, options: CliOptions): Promise<boolean> {
+function runWindowsPowerShell(script: string, inputText: string | undefined, timeoutMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("The Windows speech engine timed out."));
+    }, timeoutMs);
+    child.stdout.on("data", chunk => { stdout += chunk.toString(); });
+    child.stderr.on("data", chunk => { stderr += chunk.toString(); });
+    child.once("error", error => { clearTimeout(timer); reject(error); });
+    child.once("close", code => {
+      clearTimeout(timer);
+      if (code === 0) return resolve(stdout.trim());
+      reject(new Error(stderr.trim() || stdout.trim() || `PowerShell exited with code ${code ?? "unknown"}.`));
+    });
+    child.stdin.end(inputText ?? "");
+  });
+}
+
+async function listenOffline(): Promise<string> {
+  if (process.platform !== "win32") throw new Error("Offline voice mode currently requires Windows.");
+  return runWindowsPowerShell(`
+Add-Type -AssemblyName System.Speech
+$recognizer = New-Object System.Speech.Recognition.SpeechRecognitionEngine
+$recognizer.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
+$recognizer.SetInputToDefaultAudioDevice()
+$result = $recognizer.Recognize([TimeSpan]::FromSeconds(30))
+$recognizer.Dispose()
+if ($null -eq $result) { exit 2 }
+[Console]::WriteLine($result.Text)
+`, undefined, 40000);
+}
+
+async function speakOffline(text: string, voice?: string): Promise<void> {
+  if (process.platform !== "win32") return;
+  const safeText = spokenText(text);
+  await runWindowsPowerShell(`
+Add-Type -AssemblyName System.Speech
+$payload = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$speaker = New-Object System.Speech.Synthesis.SpeechSynthesizer
+if ($payload.voice) { $speaker.SelectVoice($payload.voice) }
+$speaker.Speak($payload.text)
+$speaker.Dispose()
+`, JSON.stringify({text:safeText,voice}), 120000);
+}
+
+function recognizerName(cfg: Config) {
+  return cfg.recognizer === "whisper" ? "Whisper Large V3 Turbo (GPU)" :
+    cfg.recognizer === "mediapipe" ? "Google MediaPipe · Parakeet" : "Windows Speech";
+}
+
+async function pickVoice(prompt: Prompt) {
+  let windows: string[] = [];
+  if (process.platform === "win32") {
+    const names = await runWindowsPowerShell(`
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$s.GetInstalledVoices() | Where-Object Enabled | ForEach-Object { $_.VoiceInfo.Name }
+$s.Dispose()`, undefined, 10000).catch(() => "");
+    windows = names.split(/\r?\n/).filter(Boolean);
+  }
+  const voices = [...installedStyles().map(id=>"Supertonic "+id),...windows];
+  const n = await choose(prompt,"Spoken replies",["Windows default",...voices.map(v => v.startsWith("Supertonic ") ? "Supertonic " + voiceLabel(v.slice(11)) : v),"Text replies only"]);
+  if (!n) return null;
+  return n===1 ? undefined : voices[n-2] ?? "Off";
+}
+
+const cues = ["Hmm", "One moment", "Let me think"];
+let nextCue = 0;
+let voiceEscape: (()=>void) | undefined;
+
+function liveByDefault(cfg: Config) {
+  return cfg.recognizer === "whisper" && (cfg.voice === "Off" || !!cfg.voice?.startsWith("Supertonic ")) && cfg.liveVoice !== false;
+}
+
+async function startVoiceMode(options: CliOptions, messages: Message[]): Promise<void> {
+  if (process.platform !== "win32") {
+    printWarn("Offline voice mode currently requires Windows.");
+    return;
+  }
+  const whisper = options.recognizer === "whisper";
+  let style = options.voice?.match(/^Supertonic ([FM][1-5]|R[1-8])$/)?.[1];
+  if (options.liveVoice && (!whisper || (!style && options.voice!=="Off"))) {
+    printWarn("Live mode requires native Whisper and a Supertonic voice or text-only replies. Use /setup → 10, or /voice normal.");
+    return;
+  }
+  const worker = whisper || style ? nativeVoice(whisper,style) : undefined;
+  let local: Awaited<ReturnType<typeof speech.mediaPipeSession>> | undefined;
+  let turn: AbortController | undefined;
+  let leaving = false;
+  const interrupt = () => {
+    if (!turn || turn.signal.aborted) return;
+    turn.abort();
+    worker?.cancel();
+  };
+  if (whisper) voiceEscape = () => {
+    if (turn && !turn.signal.aborted) interrupt();
+    else { leaving=true; worker?.close(); }
+  };
+  try {
+    printHeader(recognizerName(options));
+    if (worker) {
+      printDim("Loading offline voice models…");
+      const gpu = await worker.init();
+      if (gpu) printOk("DirectML · " + gpu);
+    }
+    if (options.recognizer === "mediapipe") {
+      local = await speech.mediaPipeSession();
+      local.open();
+    }
+    const listen = whisper ? worker!.listen : local?.listen ?? listenOffline;
+    if (options.liveVoice) printWarn("Live mode keeps the microphone on during replies. Use headphones to prevent feedback.");
+    printDim("Say 'stop voice' to exit." + (whisper ? " Esc interrupts a reply or exits while listening." : ""));
+    if(style) printDim("Say 'change voice', 'preview voices', 'change to M2' or 'Mochi'.");
+    let choosing = false;
+    let preview: string | undefined;
+    while(!leaving) {
+      if (whisper) printDim("Listening…");
+      const prompt = (await listen()).trim();
+      if (!prompt) continue;
+      printDim("You: " + prompt);
+      const action = voiceAction(prompt, choosing);
+      if (action === "exit") break;
+      if (action === "stop") { choosing = false; preview = undefined; continue; }
+      if (action !== "chat") {
+        if (!style || !worker) {
+          printWarn("Use /voices to select a Supertonic voice first.");
+          continue;
+        }
+        const available = installedStyles();
+        const choice = action === "keep" ? preview : spokenStyle(prompt);
+        let restore = false;
+        try {
+          turn = new AbortController();
+          if (options.liveVoice) await worker.watch(interrupt);
+          if (turn.signal.aborted) continue;
+          if (action === "list" || (action === "keep" && !choice)) {
+            preview = undefined;
+            choosing = true;
+            printDim("Available voices: " + available.map(voiceLabel).join(", "));
+            await worker.speak("Which voice would you like? Say a voice ID, a robot name, or preview voices.");
+          } else if (action === "preview" || action === "next") {
+            choosing = true;
+            const start = (available.indexOf(preview ?? style) + 1) % available.length;
+            const ids = action === "next" ? available.slice(start, start + 1) : available;
+            restore = true;
+            for (const id of ids) {
+              if (turn.signal.aborted) break;
+              await worker.setStyle(id);
+              if (turn.signal.aborted) break;
+              preview = id;
+              printDim("Preview: " + voiceLabel(id));
+              await worker.speak("This is " + voiceLabel(id) + ". How do I sound?");
+            }
+          } else if (choice && available.includes(choice)) {
+            restore = true;
+            await worker.setStyle(choice);
+            if (turn.signal.aborted) continue;
+            const voice = "Supertonic " + choice;
+            await saveConfig({...await loadConfig(), voice});
+            options.voice = voice;
+            style = choice;
+            restore = false;
+            choosing = false;
+            preview = undefined;
+            printOk("Voice changed to Supertonic " + voiceLabel(choice));
+            if (!turn.signal.aborted) await worker.speak("Voice changed to " + voiceLabel(choice) + ".");
+          } else {
+            printWarn("That voice is not installed.");
+          }
+        } finally {
+          turn = undefined;
+          if (restore) await worker.setStyle(style);
+        }
+        continue;
+      }
+      choosing = false;
+      preview = undefined;
+      turn = new AbortController();
+      const signal = turn.signal;
+      const previous = messages.length;
+      const label = options.cueMode==="off" ? "" : cues[nextCue++ % cues.length];
+      let cue: Promise<void> | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finishCue = () => {
+        clearTimeout(timer);
+      };
+      try {
+        if (options.liveVoice) await worker!.watch(interrupt);
+        signal.throwIfAborted();
+        if (style && label && options.cueMode!=="text") {
+          timer=setTimeout(()=>{
+            if (!signal.aborted) cue=worker!.speak(label+"...").then(()=>{},()=>{});
+          },1500);
+        }
+        await runAgent({...options,prompt,turnSignal:signal,thinkingLabel:label,onFirstText:finishCue},messages,signal,async response=>{
+          finishCue();
+          await cue;
+          signal.throwIfAborted();
+          if(options.voice==="Off") return;
+          if(style) await worker!.speak(spokenText(response));
+          else await speakOffline(response,options.voice);
+        });
+      } catch(error) {
+        if (!signal.aborted) printWarn(toMessage(error));
+      } finally {
+        finishCue();
+        await cue;
+        if(signal.aborted) {
+          // Do not leave unanswered tool calls in the next request.
+          const partial=messages.slice(previous);
+          let lastCall = partial.length - 1;
+          while (lastCall >= 0 && !partial[lastCall].tool_calls?.length) lastCall--;
+          if(lastCall>=0 && partial.slice(lastCall+1).filter(m=>m.role==="tool").length < partial[lastCall].tool_calls!.length)
+            messages.splice(previous+lastCall);
+          if (messages.length === previous + 1 && messages[previous].role === "user") messages.splice(previous);
+          printDim("Interrupted.");
+        }
+        turn=undefined;
+      }
+    }
+  } catch(error) {
+    if (!leaving) throw error;
+  } finally {
+    voiceEscape=undefined;
+    worker?.close();
+    local?.close();
+    printDim("Voice mode stopped.");
+  }
+}
+
+async function runInteractiveCommand(commandLine: string, options: CliOptions, messages: Message[]): Promise<boolean> {
   const [command, ...parts] = commandLine.slice(1).split(/\s+/);
   const value = parts.join(" ").trim();
 
   if (command === "exit" || command === "quit" || command === "q") return true;
   if (command === "help")  { printInteractiveHelp(); return false; }
+  if (command === "login") { await connectChatGPT(true); return false; }
   if (command === "clear") { console.clear(); return false; }
   if (command === "pwd")   { console.log(cwd); return false; }
+  if (command === "voice") {
+    if (value && !["live","normal"].includes(value)) { printWarn("Use /voice, /voice live, or /voice normal."); return false; }
+    await startVoiceMode({...options,liveVoice:value ? value==="live" : liveByDefault(options)}, messages);
+    return false;
+  }
 
   if (command === "config") {
     await configCommand(parseArgs(["config", ...(value ? value.split(/\s+/) : ["show"])]));
@@ -849,8 +1169,14 @@ async function runInteractiveCommand(commandLine: string, options: CliOptions): 
   }
   if (command === "provider") {
     if (!value) { console.log(options.provider); return false; }
-    if (!["anthropic","openai","ollama"].includes(value)) { printWarn("Valid providers: anthropic, openai, ollama"); return false; }
-    const cfg = await loadConfig(); cfg.provider = value as Provider; await saveConfig(cfg);
+    const selected = providerName(value);
+    if (selected === "chatgpt") { await connectChatGPT(!chatgpt.hasAccount()); return false; }
+    if (!selected) { printWarn("Use /setup to choose a provider."); return false; }
+    const cfg = profileFor(await loadConfig(), selected);
+    if ((selected === "anthropic" || selected === "openai") && !cfg.apiKey && !cfg.host) {
+      printWarn("Use /setup to add the API key for this provider."); return false;
+    }
+    await saveConfig(cfg);
     printOk(`Provider changed to: ${value}`); return false;
   }
   if (command === "host") {
@@ -888,19 +1214,73 @@ async function runInteractiveCommand(commandLine: string, options: CliOptions): 
   return false;
 }
 
+function printStatus(options: CliOptions) {
+  const providers: [Provider, string][] = [
+    ["anthropic", "Claude"], ["openai", "OpenAI API"],
+    ["ollama", "Local (Ollama)"], ["chatgpt", "ChatGPT"]
+  ];
+  const highlight = (text: string) => c.green + text + c.reset;
+  const lines = [highlight("NeURA"), highlight("├─ Providers  /setup")];
+  const activeIndex = providers.findIndex(([id]) => id === options.provider);
+  for (const [i, [id, name]] of providers.entries()) {
+    const active = id === options.provider;
+    const profile = active ? options : options.profiles?.[id];
+    const last = i === providers.length - 1;
+    const connector = last ? "└─ " : "├─ ";
+    const row = active ? highlight : (text: string) => text;
+    const branch = "│  " + (last ? "   " : i < activeIndex ? highlight("│") + "  " : "│  ");
+    lines.push("│  " + (active ? highlight(connector + name + "  [active]") :
+      (i < activeIndex ? highlight("├") + "─ " : connector) + name));
+    const auth = id === "chatgpt"
+      ? (chatgpt.hasAccount() ? "Browser login saved" : "Sign in with /login")
+      : profile?.apiKey ? "API key set" : id === "ollama" ? "No API key (optional)" : "No API key";
+    if (profile) lines.push(branch + row("├─ Model  " + profile.model + (active ? "  /models" : "")));
+    if (active) {
+      const host = id === "chatgpt" ? providerDefaults.chatgpt.host : options.host ?? providerDefaults[id].host;
+      // Never display URL credentials, query strings or token-bearing paths.
+      let origin = "Custom endpoint";
+      try {
+        const url = new URL(host);
+        if (["http:", "https:"].includes(url.protocol)) origin = url.origin;
+      } catch { /* Keep malformed endpoints private. */ }
+      lines.push(branch + highlight("├─ Server  " + origin));
+    }
+    lines.push(branch + row("└─ " + auth));
+  }
+  lines.push(
+    "├─ Agent",
+    "│  ├─ Approvals  " + (options.yes ? "Automatic" : "Ask first") + "  /yes",
+    "│  ├─ Maximum steps  " + options.maxSteps,
+    "│  └─ Shell timeout  " + options.shellTimeout / 1000 + " seconds",
+    "├─ Tools",
+    "│  ├─ Web search  " + (options.searchApiKey ? "Brave key set" : "No Brave key"),
+    "│  ├─ Recognition  " + recognizerName(options),
+    "│  ├─ Interruptions  " + (liveByDefault(options) ? "Live" : "Keyboard only") + "  /voice live",
+    "│  ├─ Thinking cues  " + (options.cueMode ?? "spoken"),
+    "│  ├─ Spoken replies  " + (process.platform === "win32" ? (options.voice ?? "Windows default") + "  /voice" : "Requires Windows"),
+    "│  └─ Skills loaded  " + (options.skillsEnabled === false ? "Disabled" : loadedSkills.length) + "  /skills",
+    "└─ Workspace",
+    "   ├─ Folder  " + cwd,
+    "   └─ Memory  " + (options.memoryEnabled === false ? "Disabled" : memoryContext ? "Loaded" : "Not loaded")
+  );
+  console.log(lines.join("\n"));
+}
+
 function printInteractiveHelp() {
   printHeader("Commands");
   console.log(`  /help                      this help
   /exit                      quit
-  /reconfigure               re-run the setup wizard (change provider/model/key)
+  /setup or /reconfigure     all settings by number
   /knowledge <path>          load a file or directory into the conversation context
+  /status                    show the setup tree and active provider
   /config [show|path]        show settings
   /config set k v            change a setting
   /doctor                    check connection
   /update                    check for updates
-  /models                    list available models
+  /models                    choose a model by number (or /model 2)
   /model [name]              show or change model
-  /provider [name]           show or change provider (anthropic|openai|ollama)
+  /login                     sign in with ChatGPT in your browser
+  /provider [name]           show or change provider (anthropic|openai|chatgpt|ollama)
   /host [url]                show or change host
   /key [token]               show or change API key
   /yes on|off                toggle auto-approve
@@ -910,6 +1290,8 @@ function printInteractiveHelp() {
   /rewind [n]                revert conversation + files to an earlier point
   /clear                     reset context + screen
   /pwd                       show current workspace
+  /voices                    select a reply voice by number
+  /voice [live|normal]       start voice chat, live by default with Whisper + Supertonic
 
   !<cmd>       run shell directly   e.g. !npm run build
   @<path>      attach image          e.g. what is this @screenshot.png
@@ -918,8 +1300,9 @@ function printInteractiveHelp() {
 
 function printCommandSuggestions() {
   printHeader("shortcuts");
-  console.log(`  /help            help               /models          model list
-  /reconfigure     re-run setup       /knowledge <p>   load context
+  console.log(`  /help            help               /models          choose by number
+  /status          setup tree         /setup           all settings
+  /knowledge <p>   load context
   /doctor          connection check   /config show     settings
   /model [name]    change model       /provider        change provider
   /key [token]     change API key     /yes on|off      auto-approve
@@ -934,6 +1317,7 @@ function printCommandSuggestions() {
 // ── Setup wizard ──────────────────────────────────────────────────────────────
 
 async function fetchModelList(options: CliOptions): Promise<string[]> {
+  if (options.provider === "openai") requireOpenAIKey(options);
   try {
     if (options.provider === "anthropic") {
       const host = (options.host ?? providerDefaults.anthropic.host).replace(/\/$/, "");
@@ -963,100 +1347,200 @@ async function fetchModelList(options: CliOptions): Promise<string[]> {
   } catch { return []; }
 }
 
-async function setup() {
-  const current = await loadConfig();
-  const prompt = await createPrompt();
-  try {
-    printHeader("NeURA Setup");
+function providerName(value: string): Provider | undefined {
+  const names = new Map<string, Provider>([
+    ["1","anthropic"], ["claude","anthropic"], ["anthropic","anthropic"],
+    ["2","openai"], ["openai","openai"], ["3","ollama"], ["local","ollama"],
+    ["ollama","ollama"], ["4","chatgpt"], ["chatgpt","chatgpt"]
+  ]);
+  return names.get(value.trim().toLowerCase());
+}
 
-    // ── Step 1: Provider ──
-    console.log(`\n  ${c.bold}Select provider:${c.reset}`);
-    console.log(`  ${c.cyan}1.${c.reset} Anthropic  ${c.gray}(Claude — claude.ai API)${c.reset}`);
-    console.log(`  ${c.cyan}2.${c.reset} OpenAI     ${c.gray}(ChatGPT / Codex)${c.reset}`);
-    console.log(`  ${c.cyan}3.${c.reset} Local      ${c.gray}(Ollama — runs on your machine)${c.reset}`);
+function profileFor(cfg: Config, provider: Provider): Config {
+  if (provider === cfg.provider) return cfg;
+  const profile = cfg.profiles?.[provider];
+  return { ...cfg, provider, model: profile?.model ?? providerDefaults[provider].model,
+    apiKey: profile?.apiKey, host: profile?.host };
+}
 
-    const providerNum = current.provider === "openai" ? "2" : current.provider === "ollama" ? "3" : "1";
-    const providerIn = await ask(prompt, "Enter number", providerNum);
-    const providerByNum: Record<string, Provider> = { "1": "anthropic", "2": "openai", "3": "ollama" };
-    const provider: Provider = providerByNum[providerIn] ?? (["anthropic","openai","ollama"].includes(providerIn) ? providerIn as Provider : "anthropic");
-
-    // ── Step 2: Credentials ──
-    let host: string | undefined;
-    let apiKey: string | undefined;
-
-    if (provider === "ollama") {
-      console.log(`\n  ${c.bold}Local Ollama connection:${c.reset}`);
-      const hostIn = await ask(prompt, "Host IP or URL", current.host ?? providerDefaults.ollama.host);
-      const normalised = /^https?:\/\//i.test(hostIn) ? hostIn : `http://${hostIn}`;
-      host = normalised === providerDefaults.ollama.host ? undefined : normalised;
-      const keyIn = await askSecret(prompt, "API key (optional, press Enter to skip)", current.apiKey ?? "");
-      apiKey = keyIn || undefined;
-    } else {
-      const label = provider === "anthropic" ? "Anthropic" : "OpenAI";
-      console.log(`\n  ${c.bold}${label} credentials:${c.reset}`);
-      const keyIn = await askSecret(prompt, "API key", current.apiKey ?? "");
-      apiKey = keyIn || undefined;
-    }
-
-    // ── Step 3: Model ──
-    const tempOptions: CliOptions = { ...current, provider, host, apiKey, model: providerDefaults[provider].model, yes: false, prompt: "" };
-    console.log(`\n  Fetching available models…`);
-    const models = await fetchModelList(tempOptions);
-
-    let model = providerDefaults[provider].model;
-    if (models.length > 0) {
-      console.log(`\n  ${c.bold}Select model:${c.reset}`);
-      models.forEach((m, i) => console.log(`  ${c.cyan}${i + 1}.${c.reset} ${m}`));
-      const defIdx = String(Math.max(1, models.indexOf(model) + 1));
-      const choice = await ask(prompt, "Enter number", defIdx);
-      const idx = Number(choice) - 1;
-      model = (Number.isInteger(idx) && idx >= 0 && idx < models.length) ? models[idx] : models[0];
-    } else {
-      printWarn("Could not fetch model list — enter a model name manually.");
-      model = await ask(prompt, "Model name", current.model || providerDefaults[provider].model);
-    }
-
-    // ── Step 4: Optional web search ──
-    console.log(`\n  ${c.gray}Optional: a Brave Search API key enables the web_search tool.${c.reset}`);
-    const searchKey = await askSecret(prompt, "Brave Search API key (Enter to skip)", current.searchApiKey ?? "");
-
-    // ── Step 5: Max steps ──
-    const maxStepsText = await ask(prompt, "Max agent steps", String(current.maxSteps));
-    const maxSteps = Number(maxStepsText) || current.maxSteps;
-
-    await saveConfig({ ...current, provider, model, host, apiKey, searchApiKey: searchKey || undefined, maxSteps });
-    console.log("");
-    printOk(`Configuration saved → ${configPath}`);
-    printOk(`Provider: ${provider}  ·  Model: ${model}`);
-  } finally {
-    prompt.close();
+async function choose(prompt: Prompt, title: string, entries: string[], back = "Back"): Promise<number> {
+  printHeader(title);
+  entries.forEach((entry, i) => console.log("  " + c.cyan + (i + 1) + "." + c.reset + " " + entry));
+  console.log("  0. " + back);
+  while (true) {
+    const value = (await prompt.question("Number (Enter for 0): ")).trim();
+    if (!value) return 0;
+    if (/^\d+$/.test(value) && Number(value) <= entries.length) return Number(value);
+    printWarn("Choose 0 to " + entries.length + ".");
   }
+}
+
+async function setup(existing?: Prompt) {
+  const prompt = existing ?? await createPrompt();
+  const back = Symbol("back");
+  const pick = async (title: string, labels: string[]) => {
+    const n = await choose(prompt, title, labels);
+    if (!n) throw back;
+    return n;
+  };
+  const text = async (label: string) => {
+    const value = (await prompt.question(label + " (Enter to cancel): ")).trim();
+    if (!value) throw back;
+    return value;
+  };
+  const limit = async (label: string, presets: number[], maximum: number) => {
+    const n = await pick(label, [...presets.map(String), "Custom"]);
+    if (n <= presets.length) return presets[n - 1];
+    const value = Number(await text(label));
+    if (!Number.isInteger(value) || value < 1 || value > maximum) throw Error("Choose a whole number from 1 to " + maximum + ".");
+    return value;
+  };
+  const enabled = async (label: string) => (await pick(label, ["Enabled", "Disabled"])) === 1;
+  const key = async (label: string, old?: string, optional = true) => {
+    const labels = [old ? "Replace key" : "Enter key"];
+    if (old) labels.push("Keep saved key");
+    if (optional) labels.push(old ? "Remove key" : "No key");
+    const n = await pick(label, labels);
+    if (n === 1) return text(label);
+    return old && n === 2 ? old : undefined;
+  };
+  async function selectModel(cfg: Config) {
+    const names = cfg.provider === "chatgpt" ? (await chatgpt.models()).map(m => m.slug)
+      : await fetchModelList({ ...cfg, yes:false, prompt:"" });
+    if (!names.length) {
+      printWarn("No models returned. Check the connection or enter a model ID.");
+      names.push(cfg.model);
+    }
+    const labels = names.map(name => name + (name === cfg.model ? "  [current]" : ""));
+    if (cfg.provider !== "chatgpt") labels.push("Custom model ID");
+    const n = await pick("Model", labels);
+    cfg.model = names[n - 1] ?? await text("Model ID");
+  }
+  async function connection(cfg: Config) {
+    if (cfg.provider === "chatgpt") {
+      if (!chatgpt.hasAccount()) await chatgpt.login();
+      else if (await pick("ChatGPT", ["Use saved login", "Sign in again"]) === 2) await chatgpt.login();
+    } else {
+      const base = providerDefaults[cfg.provider].host;
+      const labels = ["Default (" + base + ")", "Custom URL"];
+      if (cfg.host) labels.push("Keep saved server");
+      const n = await pick("Server", labels);
+      let host = base;
+      if (n === 2) {
+        const raw = await text("Server URL");
+        const url = new URL(/^https?:\/\//i.test(raw) ? raw : "http://" + raw);
+        if (url.username || url.password || url.search || url.hash) throw Error("Enter a server URL without credentials, query or fragment.");
+        if (url.protocol !== "https:" && cfg.provider !== "ollama" && !["localhost","127.0.0.1","[::1]"].includes(url.hostname))
+          throw Error("Use HTTPS for a remote API server.");
+        host = url.href.replace(/\/$/, "");
+      } else if (n === 3) host = cfg.host!;
+      if (host !== (cfg.host ?? base)) cfg.apiKey = undefined;
+      cfg.host = host === base ? undefined : host;
+      cfg.apiKey = await key("Provider API key", cfg.apiKey, cfg.provider === "ollama" || !!cfg.host);
+    }
+    await selectModel(cfg);
+  }
+  try {
+    while (true) {
+      let cfg = await loadConfig();
+      const providers: Provider[] = ["anthropic","openai","ollama","chatgpt"];
+      const entries = ["Claude (Anthropic API key)", "OpenAI API (API key)", "Local (Ollama)", "ChatGPT (browser sign-in)"]
+        .map((label,i) => label + (existsSync(configPath) && providers[i] === cfg.provider ? "  [active]" : ""));
+      entries.push(
+        "Model  ·  " + cfg.model,
+        "Approvals  ·  " + (cfg.autoApprove ? "Automatic" : "Ask first"),
+        "Maximum agent steps  ·  " + cfg.maxSteps,
+        "Shell timeout  ·  " + cfg.shellTimeout / 1000 + " seconds",
+        "Web search  ·  " + (cfg.searchApiKey ? "Brave key set" : "Off"),
+        "Voice  ·  " + recognizerName(cfg) + " / " + (cfg.voice ?? "Windows default"),
+        "Skills  ·  " + (cfg.skillsEnabled === false ? "Off" : "On"),
+        "Memory  ·  " + (cfg.memoryEnabled === false ? "Off" : "On"),
+        "Updates  ·  " + (cfg.repoUrl ? cfg.releaseBranch : "Off")
+      );
+      const n = await choose(prompt, "NeURA Setup", entries, "Done");
+      if (!n) return;
+      try {
+        if (n <= 4) {
+          cfg = profileFor(cfg, providers[n - 1]);
+          await connection(cfg);
+        } else if (n === 5) await selectModel(cfg);
+        else if (n === 6) {
+          const choice = await pick("Approval policy", ["Ask before edits and commands", "Automatically approve edits and commands in future sessions"]);
+          if (choice === 2 && await pick("Allow automatic execution in all workspaces?", ["Cancel", "Confirm automatic approval"]) !== 2) continue;
+          cfg.autoApprove = choice === 2;
+        } else if (n === 7) cfg.maxSteps = await limit("Maximum agent steps", [6,12,24,50,100], 10000);
+        else if (n === 8) cfg.shellTimeout = 1000 * await limit("Shell timeout in seconds", [30,60,120,300,600], 2147483);
+        else if (n === 9) cfg.searchApiKey = await key("Brave Search API key",cfg.searchApiKey);
+        else if (n === 10) {
+          if (process.platform !== "win32") throw Error("Voice mode requires Windows.");
+          const setting = await pick("Voice", ["Speech recognition", "Spoken replies", "Interruptions  ·  " + (liveByDefault(cfg) ? "Live" : "Normal"), "Thinking cues  ·  " + (cfg.cueMode ?? "spoken")]);
+          if (setting === 1) {
+            const engine = await pick("Offline speech recognition", ["Windows Speech", "Google MediaPipe · Parakeet (browser)", "Whisper Large V3 Turbo (native GPU)"]);
+            if (engine === 2 && !speech.installed()) throw Error("Install the local model with voice/install.ps1 first.");
+            if (engine === 3 && !nativeInstalled()) throw Error("Run voice/install-native.ps1 first.");
+            cfg.recognizer = engine === 3 ? "whisper" : engine === 2 ? "mediapipe" : "windows";
+          } else if (setting === 2) {
+            const selected = await pickVoice(prompt);
+            if (selected === null) continue;
+            cfg.voice = selected;
+          } else if (setting === 3) {
+            cfg.liveVoice = await pick("Interruptions", ["Normal · pause microphone during replies", "Live · listen during replies (Whisper + Supertonic, use headphones)"]) === 2;
+          } else {
+            const mode = await pick("Thinking cues", ["Spoken and text (Supertonic)", "Text only", "Off"]);
+            cfg.cueMode = mode === 1 ? "spoken" : mode === 2 ? "text" : "off";
+          }
+        } else if (n === 11) cfg.skillsEnabled = await enabled("Load NeURA skills");
+        else if (n === 12) cfg.memoryEnabled = await enabled("Load memory into new conversations");
+        else if (n === 13) {
+          const mode = await pick("Update source", ["Disable updates","Set HTTPS repository", ...(cfg.repoUrl ? ["Keep repository and change branch"] : [])]);
+          if (mode === 1) cfg.repoUrl = "";
+          else {
+            if (mode === 2) {
+              const url = await text("Trusted Git HTTPS repository");
+              if (!/^https:\/\/[a-z0-9.-]+\/[\w./-]+$/i.test(url)) throw Error("Use an HTTPS repository URL without credentials.");
+              cfg.repoUrl = url;
+            }
+            const branches = ["release","main","master"];
+            const branch = await pick("Release branch", [...branches,"Custom"]);
+            cfg.releaseBranch = branches[branch-1] ?? await text("Branch name");
+            if (!/^[a-zA-Z0-9][\w./-]*$/.test(cfg.releaseBranch)) throw Error("Invalid branch name.");
+          }
+        }
+        await saveConfig(cfg);
+        printOk("Saved. " + cfg.provider + " · " + cfg.model);
+      } catch (error) {
+        if (error !== back) printWarn(toMessage(error));
+      }
+    }
+  } finally { prompt.close(); }
 }
 
 type Prompt = { question(q:string): Promise<string>; close():void };
 
 async function createPrompt(): Promise<Prompt> {
   if (input.isTTY) {
-    const rl = createInterface({ input, output });
-    return { question: q => rl.question(q), close: () => rl.close() };
+    const session = await createSessionPrompt();
+    const wasRaw = input.isRaw;
+    emitKeypressEvents(input);
+    input.setRawMode(true);
+    const cancel = (_: string, key: {ctrl?: boolean; name?: string}) => {
+      if (key.ctrl && key.name === "c") session.close();
+    };
+    input.on("keypress", cancel);
+    return {
+      question: async q => (await session.question(q)) ?? "",
+      close: () => {
+        session.close();
+        input.off("keypress", cancel);
+        input.setRawMode(wasRaw);
+        input.pause();
+      }
+    };
   }
   const answers = (await readStdin()).split(/\r?\n/);
   let idx = 0;
   return { question: async (q) => { output.write(q); return answers[idx++] ?? ""; }, close: () => undefined };
 }
-
-async function ask(prompt: Prompt, label: string, fallback: string): Promise<string> {
-  const a = await prompt.question(`${label} [${fallback}]: `).catch(() => fallback);
-  return a.trim() || fallback;
-}
-
-async function askSecret(prompt: Prompt, label: string, fallback: string): Promise<string> {
-  const shown = fallback ? "set" : "none";
-  const a = await prompt.question(`${label} [${shown}]: `).catch(() => fallback);
-  return a.trim() || fallback;
-}
-
-// ── Config & CLI commands ─────────────────────────────────────────────────────
 
 async function configCommand(parsed: ParsedArgs) {
   const sub = parsed.values[0] ?? "show";
@@ -1071,7 +1555,11 @@ async function configCommand(parsed: ParsedArgs) {
     const key = parsed.values[1], value = parsed.values.slice(2).join(" ");
     if (!key || !value) throw new Error("Usage: neura config set <key> <value>");
     const cfg = await loadConfig();
-    if      (key === "provider")     cfg.provider     = value as Provider;
+    if (key === "provider") {
+      const next = providerName(value);
+      if (!next) throw Error("Unknown provider.");
+      Object.assign(cfg, profileFor(cfg, next));
+    }
     else if (key === "model")        cfg.model        = value;
     else if (key === "host")         cfg.host         = value;
     else if (key === "apiKey")       cfg.apiKey       = value;
@@ -1090,6 +1578,20 @@ async function configCommand(parsed: ParsedArgs) {
 }
 
 async function modelsCommand(options: CliOptions) {
+  function display(names: string[], labels: string[] = []) {
+    printHeader("Models");
+    if (!names.length) printWarn("No models available.");
+    names.forEach((name, i) => {
+      const label = labels[i] && labels[i] !== name ? labels[i] + " (" + name + ")" : name;
+      console.log("  " + (i + 1) + ". " + label + (name === options.model ? "  [current]" : ""));
+    });
+    return names;
+  }
+  if (options.provider === "openai") requireOpenAIKey(options);
+  if (options.provider === "chatgpt") {
+    const models = await chatgpt.models();
+    return display(models.map(m => m.slug), models.map(m => m.display_name));
+  }
   if (options.provider === "anthropic") {
     const response = await fetch(`${(options.host ?? providerDefaults.anthropic.host).replace(/\/$/,"")}/v1/models`, {
       headers: { "x-api-key": options.apiKey ?? "", "anthropic-version":"2023-06-01" }
@@ -1097,8 +1599,7 @@ async function modelsCommand(options: CliOptions) {
     if (!response.ok) throw new Error(`Failed to fetch models: ${response.status}`);
     const data = await response.json() as { data?: Array<{ id:string }> };
     const names = (data.data ?? []).map(m => m.id).sort();
-    printHeader("Models"); for (const n of names) console.log(`${n === options.model ? "*" : "-"} ${n}`);
-    return;
+    return display(names);
   }
   if (options.provider === "openai") {
     const host = (options.host ?? providerDefaults.openai.host).replace(/\/$/,"");
@@ -1106,8 +1607,7 @@ async function modelsCommand(options: CliOptions) {
     if (!response.ok) throw new Error(`Failed to fetch models: ${response.status}`);
     const data = await response.json() as { data?: Array<{ id:string }> };
     const names = (data.data ?? []).map(m => m.id).filter(id => id.includes("gpt") || id.includes("o1") || id.includes("o3")).sort();
-    printHeader("Models"); for (const n of names) console.log(`${n === options.model ? "*" : "-"} ${n}`);
-    return;
+    return display(names);
   }
   // Ollama
   const urls = [buildApiUrl(options.host ?? providerDefaults.ollama.host, "/api/tags")];
@@ -1117,8 +1617,7 @@ async function modelsCommand(options: CliOptions) {
     const data = await response.json() as unknown;
     const names = extractModelNames(data);
     if (!names.length) { printWarn("Got a response but found no model names."); return; }
-    printHeader("Models"); for (const n of names) console.log(`${n === options.model ? "*" : "-"} ${n}`);
-    return;
+    return display(names);
   }
   throw new Error("Could not fetch model list. Check your host and API key.");
 }
@@ -1138,11 +1637,16 @@ function extractModelNames(data: unknown): string[] {
 }
 
 async function doctorCommand(options: CliOptions) {
+  if (options.provider === "openai") requireOpenAIKey(options);
   printHeader("Diagnostics");
   console.log(`Config   ${configPath}`);
   console.log(`Provider ${options.provider}`);
   console.log(`Model    ${options.model}`);
   console.log(`Host     ${options.host ?? "(default)"}`);
+  if (options.provider === "chatgpt") {
+    const available = await chatgpt.models();
+    printOk("ChatGPT connected. Available models: " + available.length); return;
+  }
   console.log(`API key  ${options.apiKey ? "set" : "not set"}`);
   console.log(`Search   ${options.searchApiKey ? "set (Brave)" : "not set"}`);
   try {
@@ -1166,14 +1670,30 @@ async function doctorCommand(options: CliOptions) {
 
 // ── Main entry & arg parsing ──────────────────────────────────────────────────
 
+async function connectChatGPT(browser: boolean) {
+  if (browser) await chatgpt.login();
+  const available = await chatgpt.models();
+  const cfg = profileFor(await loadConfig(), "chatgpt");
+  const model = available.find(m => m.slug === cfg.model) ?? available[0];
+  await saveConfig({ ...cfg, provider: "chatgpt", model: model.slug });
+  printOk("NeURA connected to ChatGPT using " + model.display_name + ". Use /models to see other models.");
+}
+
 async function main() {
+  // A crashed terminal app can leave Win32 input and focus reports enabled.
+  // Node readline expects ordinary keys, not CSI key-down/key-up records.
+  if (process.platform === "win32" && input.isTTY && output.isTTY) {
+    output.write("\x1b[?9001l\x1b[?1004l");
+  }
   const parsed = parseArgs(process.argv.slice(2));
 
   if (parsed.command === "help" || parsed.flags.help || parsed.flags.h) { printUsage(); return; }
 
-  if (parsed.command === "setup" || shouldRunFirstSetup(parsed)) {
+  if (parsed.command === "login") return connectChatGPT(true);
+  const firstSetup = shouldRunFirstSetup(parsed);
+  if (parsed.command === "setup" || firstSetup) {
     await setup();
-    if (parsed.command === "setup") return;
+    if (parsed.command === "setup" || !existsSync(configPath)) return;
   }
 
   if (parsed.command === "config") { await configCommand(parsed); return; }
@@ -1182,8 +1702,13 @@ async function main() {
   if (parsed.command === "update") { await updateCommand(await loadOptions(parsed)); return; }
 
   const options = await loadOptions(parsed);
-  loadedSkills = await loadSkills().catch(() => []);
-  memoryContext = await loadMemoryContext().catch(() => "");
+  if (!firstSetup && input.isTTY && !options.prompt && !parsed.flags.provider &&
+      options.provider === "chatgpt" && !chatgpt.hasAccount()) {
+    await setup();
+    Object.assign(options, await loadOptions(parsed));
+  }
+  loadedSkills = options.skillsEnabled === false ? [] : await loadSkills().catch(() => []);
+  memoryContext = options.memoryEnabled === false ? "" : await loadMemoryContext().catch(() => "");
 
   if (!options.prompt) { await startInteractive(options); return; }
   await runAgent(options);
@@ -1208,21 +1733,23 @@ function parseArgs(args: string[]): ParsedArgs {
     else if (arg === "--help" || arg === "-h") flags.help = true;
     else values.push(arg);
   }
-  const known = new Set(["run","setup","config","models","doctor","update","help"]);
+  const known = new Set(["run","login","setup","config","models","doctor","update","help"]);
   const command = known.has(values[0] ?? "") ? values.shift() as string : "run";
   return { command, flags, values };
 }
 
 async function loadOptions(parsed: ParsedArgs): Promise<CliOptions> {
-  const cfg = await loadConfig();
+  const initial = await loadConfig();
+  const provider = providerName(stringFlag(parsed.flags.provider) ?? process.env.NEURA_PROVIDER ?? initial.provider);
+  if (!provider) throw Error("Unknown provider. Use neura setup.");
+  const cfg = profileFor(initial, provider);
   return {
     ...cfg,
-    provider: (stringFlag(parsed.flags.provider) as Provider) ?? process.env.NEURA_PROVIDER as Provider ?? cfg.provider,
     host:     stringFlag(parsed.flags.host)    ?? process.env.NEURA_HOST    ?? cfg.host,
     apiKey:   stringFlag(parsed.flags.apiKey)  ?? process.env.NEURA_API_KEY ?? cfg.apiKey,
     model:    stringFlag(parsed.flags.model)   ?? process.env.NEURA_MODEL   ?? cfg.model,
     maxSteps: numberFlag(parsed.flags.maxSteps) ?? cfg.maxSteps,
-    yes:      parsed.flags.yes === true,
+    yes:      parsed.flags.yes === true || cfg.autoApprove === true,
     prompt:   parsed.values.join(" ").trim()
   };
 }
@@ -1240,10 +1767,19 @@ async function loadConfig(): Promise<Config> {
   const raw = (await readFile(configPath, "utf8")).replace(/^﻿/, "");
   const parsed = JSON.parse(raw) as Partial<Config>;
   return {
+    profiles: { ...parsed.profiles, [parsed.provider || fallback.provider]: {
+      model: parsed.model || fallback.model, host: parsed.host, apiKey: parsed.apiKey } },
     provider: parsed.provider || fallback.provider,
     model: parsed.model || fallback.model,
     host: parsed.host,
     apiKey: parsed.apiKey,
+    autoApprove: parsed.autoApprove === true,
+    voice: parsed.voice,
+    liveVoice: parsed.liveVoice,
+    cueMode: parsed.cueMode === "off" || parsed.cueMode === "text" ? parsed.cueMode : "spoken",
+    recognizer: parsed.recognizer === "whisper" ? "whisper" : parsed.recognizer === "mediapipe" ? "mediapipe" : "windows",
+    skillsEnabled: parsed.skillsEnabled !== false,
+    memoryEnabled: parsed.memoryEnabled !== false,
     searchApiKey: parsed.searchApiKey,
     maxSteps: parsed.maxSteps || fallback.maxSteps,
     shellTimeout: parsed.shellTimeout || fallback.shellTimeout,
@@ -1254,11 +1790,14 @@ async function loadConfig(): Promise<Config> {
 
 async function saveConfig(cfg: Config) {
   await mkdir(configDir, { recursive:true });
+  const profiles = { ...cfg.profiles };
+  delete profiles[cfg.provider];
+  cfg = { ...cfg, profiles };
   await writeFile(configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
 }
 
 function redactConfig(cfg: Config): Config {
-  return { ...cfg, apiKey: cfg.apiKey ? "********" : undefined, searchApiKey: cfg.searchApiKey ? "********" : undefined };
+  return { ...cfg, profiles: undefined, apiKey: cfg.apiKey ? "********" : undefined, searchApiKey: cfg.searchApiKey ? "********" : undefined };
 }
 
 function stringFlag(v: string|boolean|undefined): string|undefined { return typeof v === "string" && v.trim() ? v : undefined; }
@@ -1283,7 +1822,10 @@ async function listFiles(rel: string): Promise<string> {
 
 async function walk(dir: string, files: string[], limit: number): Promise<void> {
   if (files.length >= limit) return;
-  const entries = await readdir(dir, { withFileTypes:true });
+  const entries = await readdir(dir, { withFileTypes:true }).catch(error => {
+    if (["EPERM", "EACCES"].includes(error.code)) return [];
+    throw error;
+  });
   for (const e of entries) {
     if (files.length >= limit) return;
     const full = path.join(dir, e.name);
@@ -1329,7 +1871,8 @@ async function readWorkspaceFile(rel: string): Promise<string> {
 async function searchFiles(query: string, rel: string): Promise<string> {
   const root = resolveWorkspacePath(rel);
   const files: string[] = [];
-  await walk(root, files, 500);
+  if ((await stat(root)).isFile()) files.push(path.relative(cwd, root));
+  else await walk(root, files, 500);
   const matches: string[] = [];
   for (const file of files) {
     if (matches.length >= 100) break;
@@ -1460,6 +2003,7 @@ async function webSearch(query: string, options: CliOptions): Promise<string> {
   url.searchParams.set("q", query);
   url.searchParams.set("count", "5");
   const response = await fetch(url, {
+    signal: options.turnSignal,
     headers: { "Accept":"application/json", "X-Subscription-Token": options.searchApiKey }
   });
   if (!response.ok) return `Web search failed: ${response.status} ${response.statusText}`;
@@ -1478,6 +2022,7 @@ async function runTool(
   options: CliOptions, signal?: AbortSignal, attachments?: string[]
 ): Promise<string> {
   try {
+    signal?.throwIfAborted();
     const pathArg = pickString(args, ["path","file","filename","filepath","file_path"]);
     if (tool === "list_files") return await listFiles(pathArg ?? ".");
     if (tool === "read_file") {
@@ -1523,6 +2068,7 @@ async function runTool(
     }
     return `Unknown tool: ${tool}`;
   } catch (e) {
+    signal?.throwIfAborted();
     return `Error: ${toMessage(e)}`;
   }
 }
@@ -1613,13 +2159,18 @@ function systemPrompt(): string {
   const memory = memoryContext ? `\n\n## Context\n\n${memoryContext}` : "";
   return `You are NeURA, an AI coding assistant running inside a local workspace.
 
-Use the provided tools to complete the user's request. If native tool calling is available, use it. Otherwise respond with a single JSON object — no markdown, no prose:
+Answer questions directly when possible. Show lists and tables inline unless the user asks for a file.
+Supertonic voices are offline synthesis styles. R1 through R8 are effects on installed styles. They are not MP3 files.
+When asked about available voices, list these installed neural styles inline: ${installedStyles().map(voiceLabel).join(", ") || "none"}.
+Use /voices for selection and /voice for spoken controls. Never search files or run shell commands to handle voice preferences or claim you changed a setting yourself.
+Use the provided tools only when needed. If native tool calling is available, use it. Otherwise respond with a single JSON object — no markdown, no prose:
 - To call a tool: {"action":"<tool_name>","args":{...}}
 - When done: {"action":"final","message":"brief result"}
 
 Available tools: list_files, read_file, search, edit_file, write_file, shell, web_search, use_skill
 
 Rules:
+- On Windows, shell commands run in cmd.exe. Invoke PowerShell explicitly for PowerShell syntax.
 - Read files before editing.
 - Use edit_file for small exact find/replace. For large rewrites, use write_file with the full new content.
 - Do not access paths outside the workspace.
@@ -1675,7 +2226,7 @@ async function recapConversation(messages: Message[], options: CliOptions, signa
     { role:"system", content:"Write a concise recap of the conversation for a user who stepped away. Be brief and factual. Reply in the user's language." },
     { role:"user", content:`Summarise the conversation below under three headings (omit empty ones):\n## Done\n## Current state\n## Next steps\n\nConversation:\n\n${clampForContext(transcript, 12000)}` }
   ];
-  const thinking = startActivity("Recap", "Generating summary…");
+  const thinking = startActivity("Recap");
   try {
     const response = await chat(options, recapMessages, signal);
     thinking.stop();
@@ -1840,100 +2391,21 @@ function createMarkdownStreamer(): { feed(d:string):void; flush():void } {
 
 // ── Spinner & activity ────────────────────────────────────────────────────────
 
-const spinnerWords = ["Simmering","Sautéing","Marinating","Whisking","Brewing","Steeping","Roasting","Pondering","Noodling","Percolating","Synthesising","Reasoning"];
 const doneWords = ["Distilled","Synthesised","Rendered","Refined","Crystallised","Computed","Resolved","Calibrated","Processed","Analysed","Compiled","Derived"];
 
-const robotFrames = [
-  [
-    "            o",
-    "            │",
-    "  o╭─────────╮o",
-    "   │  ◕   ◕  │",
-    "   ╰─────────╯",
-    "    _│     │_"
-  ],
-  [
-    "            o",
-    "            │",
-    "  o╭─────────╮o",
-    "   │  ─   ─  │",
-    "   ╰─────────╯",
-    "    _│     │_"
-  ]
-];
-
-function startActivity(_label: string, _message: string): { stop(): void } {
-  if (!output.isTTY) return { stop: () => undefined };
-
-  const startedAt = Date.now();
-  const word = spinnerWords[Math.floor(Math.random() * spinnerWords.length)];
-  const lineCount = robotFrames[0].length;
-
-  let frame = 0;
-  let stopped = false;
-  let drawn = false;
-
-  const render = () => {
-    if (spinnerPaused || stopped) return;
-
-    const lines = robotFrames[frame % robotFrames.length];
-
-    // Move back to the first line of the previous robot.
-    if (drawn && lineCount > 1) {
-      output.write(`\x1b[${lineCount - 1}A`);
-    }
-
-    for (let i = 0; i < lines.length; i++) {
-      output.write(`\r\x1b[2K${c.cyan}${lines[i]}${c.reset}`);
-
-      if (i < lines.length - 1) {
-        output.write("\n");
-      }
-    }
-
-    // Return cursor to the robot's first line.
-    if (lineCount > 1) {
-      output.write(`\x1b[${lineCount - 1}A\r`);
-    }
-
-    drawn = true;
-    frame++;
-  };
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const schedule = () => {
-    if (stopped) return;
-    timer = setTimeout(() => {
-      render();
-      schedule();
-    }, 220 + Math.floor(Math.random() * 480));
-  };
-
-  render();
-  schedule();
-
+// Keep progress on the current line. Never move into previous messages.
+function startActivity(label: string): { stop(): void } {
+  let visible = false;
+  const timer = setTimeout(() => {
+    if (!label || !output.isTTY || process.env.TERM === "dumb" || (output.columns ?? 80) <= label.length + 3) return;
+    output.write(c.gray + label + "..." + c.reset);
+    visible = true;
+  }, 250);
   return {
     stop() {
-      if (stopped) return;
-
-      stopped = true;
-      if (timer) clearTimeout(timer);
-
-      // Move to the bottom of the robot.
-      if (drawn && lineCount > 1) {
-        output.write(`\x1b[${lineCount - 1}B`);
-      }
-
-      // Clear every robot line.
-      for (let i = 0; i < lineCount; i++) {
-        output.write("\r\x1b[2K");
-
-        if (i < lineCount - 1) {
-          output.write("\x1b[1A");
-        }
-      }
-
-      output.write("\r");
+      clearTimeout(timer);
+      if (visible) output.write("\r\x1b[2K");
+      visible = false;
     }
   };
 }
@@ -1941,57 +2413,22 @@ function startActivity(_label: string, _message: string): { stop(): void } {
 // UI helpers ────────────────────────────────────────────────────────────────
 
 function printWelcome(options: CliOptions) {
-  const keyStatus = options.apiKey ? "key set" : "no key";
+  const keyStatus = options.provider === "chatgpt" ? (chatgpt.hasAccount() ? "ChatGPT OAuth" : "sign in with /login") : options.apiKey ? "key set" : "no key";
   const approval = options.yes ? "auto-approve" : "approval required";
   const skillNote = loadedSkills.length ? ` · ${loadedSkills.length} skill(s)` : "";
   const memNote = memoryContext ? ` · memory loaded` : "";
 
-  const robot = robotFrames[0].map(line => `${c.cyan}${line}${c.reset}`);
   const info = [
     "",
-    `${c.cyan}[◉_◉]${c.reset} ${c.bold}Welcome to NeURA${c.reset} ${c.gray}v0.1.0${c.reset}`,
+    `${c.bold}Welcome to NeURA${c.reset} ${c.gray}v0.1.0${c.reset}`,
     "",
-    `${c.gray}/help for commands · /model to switch · /clear to reset${c.reset}`,
+    `${c.gray}/setup  All settings · /status  Setup tree · /help  Commands${c.reset}`,
     `${c.gray}provider:${c.reset} ${c.bold}${options.provider}${c.reset}  ${c.gray}model:${c.reset} ${c.bold}${options.model}${c.reset}`,
-    `${c.gray}host: ${c.reset} ${shorten(options.host ?? providerDefaults[options.provider].host, 50)} ${c.gray}· ${keyStatus} · ${approval}${skillNote}${memNote}${c.reset}`,
+    `${c.gray}host: ${c.reset} ${shorten(options.provider === "chatgpt" ? providerDefaults.chatgpt.host : options.host ?? providerDefaults[options.provider].host, 50)} ${c.gray}· ${keyStatus} · ${approval}${skillNote}${memNote}${c.reset}`,
     `${c.gray}cwd:  ${c.reset} ${cwd}`
   ];
 
-  console.log("");
-  for (const line of robot) console.log(line);
   for (const line of info) console.log(line);
-  output.write("\x1b7");
-
-  let frame = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const terminalColumns = Math.max(1, output.columns ?? 80);
-  const blockLineCount = [...robot, ...info].reduce((count, line) =>
-    count + Math.max(1, Math.ceil(displayWidth(line) / terminalColumns)), 0);
-  const renderWelcomeFrame = () => {
-    if (!output.isTTY) return;
-
-    frame = (frame + 1) % robotFrames.length;
-    const lines = robotFrames[frame].map(line => `${c.cyan}${line}${c.reset}`);
-    output.write("\x1b8");
-    output.write(`\x1b[${blockLineCount}A`);
-
-    for (const line of [...lines, ...info]) {
-      output.write(`\r\x1b[2K${line}\n`);
-    }
-
-    output.write("\x1b8");
-  };
-  const schedule = () => {
-    timer = setTimeout(() => {
-      renderWelcomeFrame();
-      schedule();
-    }, 220 + Math.floor(Math.random() * 480));
-  };
-
-  if (output.isTTY) schedule();
-  return () => {
-    if (timer) clearTimeout(timer);
-  };
 }
 
 function printUsage() {
@@ -1999,6 +2436,7 @@ function printUsage() {
   console.log(`  neura
   neura "request"
   neura run "request"
+  neura login            Continue with ChatGPT in your browser
   neura setup
   neura config show
   neura config set <provider|model|host|apiKey|searchApiKey|maxSteps|shellTimeout|repoUrl> <value>
@@ -2020,7 +2458,7 @@ Memory: ${globalMemoryPath} (global) · NEURA.md (project)
 Skills: ~/.neura/skills/ (global) · .neura/skills/ (project)`);
 }
 
-function promptLabel(): string { return `${c.cyan}[◉_◉]${c.reset} `; }
+function promptLabel(): string { return `${c.cyan}NeURA>${c.reset} `; }
 
 function setTerminalTitle(options: CliOptions) {
   if (!output.isTTY) return;
@@ -2241,28 +2679,36 @@ async function extractInlineImages(prompt: string): Promise<{ text:string; image
 
 // ── Confirm ───────────────────────────────────────────────────────────────────
 
-async function confirm(message: string, options: Pick<CliOptions,"yes">): Promise<void> {
+async function confirm(message: string, options: Pick<CliOptions,"yes" | "turnSignal">): Promise<void> {
+  const signal = options.turnSignal;
+  signal?.throwIfAborted();
   if (options.yes) return;
-  spinnerPaused = true;
   output.write(`\r${c.yellow}?${c.reset} ${message} ${c.gray}[y/N]${c.reset} \x1b[K`);
   if (input.isTTY) {
     return new Promise<void>((resolve, reject) => {
       const onKey = (_chunk: string, key: { name?:string; sequence?:string; ctrl?:boolean }) => {
         if (key.ctrl && key.name === "c") return;
+        if (signal?.aborted) return;
         const ch = (key.sequence ?? "").toLowerCase();
         const yes = ch === "y", no = ch === "n" || key.name === "return" || key.name === "enter" || key.name === "escape";
         if (!yes && !no) return;
         output.write(`${yes ? "y" : "N"}\n`);
         input.off("keypress", onKey);
-        spinnerPaused = false;
+        signal?.removeEventListener("abort", onCancel);
         if (yes) resolve(); else reject(new Error("Declined."));
       };
+      const onCancel = () => {
+        input.off("keypress",onKey);
+        output.write("Cancelled\n");
+        reject(signal?.reason);
+      };
+      signal?.addEventListener("abort",onCancel,{once:true});
       input.on("keypress", onKey);
     });
   }
   const rl = createInterface({ input, output });
   try { const a = await rl.question(""); if (!["y","yes"].includes(a.trim().toLowerCase())) throw new Error("Declined."); }
-  finally { spinnerPaused = false; rl.close(); }
+  finally { rl.close(); }
 }
 
 // ── Utilities ─────────────────────────────────────────────────────────────────

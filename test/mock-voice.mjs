@@ -1,0 +1,57 @@
+import { syncBuiltinESMExports } from "node:module";
+import { EventEmitter } from "node:events";
+import { PassThrough, Writable } from "node:stream";
+import cp from "node:child_process";
+import fs from "node:fs";
+const exists = fs.existsSync;
+fs.existsSync = (path) =>
+  String(path).endsWith("encoder_model_fp16.onnx") ||
+  String(path).endsWith("python.exe") ||
+  String(path).includes("voice_styles") ||
+  exists(path);
+const turns = process.env.NEURA_TEST_VOICES ? ["Change voice.", "M two", "Change to M5.", "Mochi", "Preview voices", "Keep this one", "Stop voice."] : ["First request", "Quick answer", "Slow answer", "Stop voice."];
+let turn = 0;
+cp.spawn = () => {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => child.stdout.end();
+  const reply = (data) => child.stdout.write(JSON.stringify(data) + "\n");
+  child.stdin = new Writable({
+    write(buf, _, done) {
+      const job = JSON.parse(buf.toString());
+      if (job.op === "cancel") {
+        done();
+        return;
+      }
+      if (job.op === "speak") console.log("SPOKEN", job.text);
+      const value = job.op === "listen" ? turns[turn++] : "";
+      if (job.op === "watch" && !process.env.NEURA_TEST_VOICES && turn === 1)
+        setTimeout(() => reply({ event: "speech" }), 50);
+      queueMicrotask(() => reply({ value }));
+      done();
+    },
+  });
+  return child;
+};
+syncBuiltinESMExports();
+global.fetch = async (url, { signal, body }) => {
+  if (process.env.NEURA_TEST_VOICES) throw Error("Unexpected agent call");
+  if (turn === 1)
+    await new Promise((ok, reject) => {
+      signal.addEventListener(
+        "abort",
+        () => {
+          console.log("ABORTED REQUEST");
+          reject(signal.reason);
+        },
+        { once: true },
+      );
+      setTimeout(ok, 4000).unref();
+    });
+  if (turn === 3) await new Promise((ok) => setTimeout(ok, 1600));
+  return new Response(
+    JSON.stringify({ message: { content: "Response " + turn }, done: true }) +
+      "\n",
+  );
+};

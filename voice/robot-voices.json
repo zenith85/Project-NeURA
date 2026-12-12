@@ -1,0 +1,120 @@
+[
+  {
+    "id": "R1",
+    "name": "Mochi",
+    "base": "F1",
+    "semitones": 4.5,
+    "modHz": 14,
+    "depth": 0.09,
+    "delayMs": 28,
+    "echo": 0.09,
+    "notes": [
+      1046,
+      1568,
+      1318
+    ]
+  },
+  {
+    "id": "R2",
+    "name": "Bleep",
+    "base": "F2",
+    "semitones": 3,
+    "modHz": 54,
+    "depth": 0.28,
+    "delayMs": 48,
+    "echo": 0.12,
+    "notes": [
+      880,
+      1760
+    ]
+  },
+  {
+    "id": "R3",
+    "name": "Luna",
+    "base": "F3",
+    "semitones": 1.5,
+    "modHz": 9,
+    "depth": 0.06,
+    "delayMs": 76,
+    "echo": 0.11,
+    "notes": [
+      659,
+      988
+    ]
+  },
+  {
+    "id": "R4",
+    "name": "Pixel",
+    "base": "F4",
+    "semitones": 3.5,
+    "modHz": 32,
+    "depth": 0.19,
+    "delayMs": 34,
+    "echo": 0.13,
+    "notes": [
+      784,
+      988,
+      1175,
+      1568
+    ]
+  },
+  {
+    "id": "R5",
+    "name": "Nova",
+    "base": "F5",
+    "semitones": 0,
+    "modHz": 18,
+    "depth": 0.1,
+    "delayMs": 94,
+    "echo": 0.09,
+    "notes": [
+      523,
+      784
+    ]
+  },
+  {
+    "id": "R6",
+    "name": "Bolt",
+    "base": "M2",
+    "semitones": 3,
+    "modHz": 43,
+    "depth": 0.22,
+    "delayMs": 39,
+    "echo": 0.13,
+    "notes": [
+      587,
+      880,
+      740
+    ]
+  },
+  {
+    "id": "R7",
+    "name": "Echo",
+    "base": "M4",
+    "semitones": 0.5,
+    "modHz": 12,
+    "depth": 0.12,
+    "delayMs": 128,
+    "echo": 0.26,
+    "notes": [
+      784,
+      659,
+      523
+    ]
+  },
+  {
+    "id": "R8",
+    "name": "Circuit",
+    "base": "M1",
+    "semitones": -1,
+    "modHz": 79,
+    "depth": 0.44,
+    "delayMs": 24,
+    "echo": 0.16,
+    "notes": [
+      440,
+      660,
+      440
+    ]
+  }
+]

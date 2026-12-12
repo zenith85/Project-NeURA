@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><title>NeURA · Voice</title>
+  <link rel="icon" href="data:," />
+  <style>
+    body {
+      background: #10191d;
+      color: #e3edeb;
+      font: 18px/1.6 system-ui;
+      margin: 14vh auto;
+      max-width: 610px;
+      padding: 24px;
+    }
+    small {
+      color: #7ce5be;
+      letter-spacing: 0.16em;
+    }
+    h1 {
+      font-size: 36px;
+      line-height: 1.2;
+    }
+    button {
+      border: 1px solid #528c7d;
+      border-radius: 10px;
+      background: #81e5c3;
+      color: #10241e;
+      font: 600 16px system-ui;
+      padding: 13px 22px;
+      margin-right: 8px;
+      cursor: pointer;
+    }
+    button + button {
+      background: transparent;
+      color: white;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    p {
+      color: #b4c7c9;
+    }
+    #transcript {
+      color: white;
+      white-space: pre-wrap;
+    }
+  </style>
+  <small>NEURA / OFFLINE SPEECH</small>
+  <h1 id="state" role="status">Loading the speech model…</h1>
+  <p>
+    Audio stays on this device. NeURA sends transcribed requests to your
+    selected AI provider. Pause between requests, or say “stop voice” to finish.
+  </p>
+  <button id="start" disabled>Start listening</button
+  ><button id="stop">Stop</button>
+  <p id="transcript"></p>
+  <p>
+    Google MediaPipe · NVIDIA Parakeet TDT 0.6B v3<br />Model by NVIDIA, CC BY
+    4.0 · LiteRT Community conversion
+  </p>
+  <script type="module" src="voice.js"></script>
+</html>
