@@ -118,6 +118,7 @@ test(
       op: "speak",
       text: "One moment while I find out how this works for you.",
     });
+    assert.equal((await read()).event, "playback");
     assert.equal((await read()).event, "speech");
     await read();
     send({ op: "listen" });

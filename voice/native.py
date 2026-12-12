@@ -377,7 +377,7 @@ def self_test():
         assert re.sub(r"\W","",message.lower()) == re.sub(r"\W","",text.lower())
 
 
-def play_reply(speaker, text, language, cancelled, reference=None):
+def play_reply(speaker, text, language, cancelled, reference=None, on_play=None):
     lang = "ar" if re.search(r"[\u0600-\u06ff]",text) else "ko" if re.search(r"[가-힣]",text) else language
     if lang in ("ar","ko") and not re.search(r"[\u0600-\u06ff가-힣]",text): lang="en"
     # Keep output latency low and check cancellation even during long sentences.
@@ -399,6 +399,9 @@ def play_reply(speaker, text, language, cancelled, reference=None):
                     samples = np.ascontiguousarray(data[pos:pos+block], dtype="float32")
                     if reference is not None:
                         reference.push(samples, rate)
+                    if on_play is not None:
+                        on_play()
+                        on_play = None
                     stream.write(samples)
 
 
@@ -425,7 +428,8 @@ def serve():
         try:
             if not speech_started.is_set():
                 safe_text = WAKE.sub("the wake phrase, ", text)
-                play_reply(speaker, safe_text, lang, cancel, detector.reference if detector else None)
+                play_reply(speaker, safe_text, lang, cancel, detector.reference if detector else None,
+                           lambda: emit(event="playback"))
             emit(value="")
         except Exception as exc:
             emit(error=str(exc))

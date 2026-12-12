@@ -1,3 +1,4 @@
+import { face, expression } from "./face.js";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -91,6 +92,7 @@ export function nativeVoice(whisper: boolean, style?: string) {
     closed = false;
   let pending:
     { resolve: (s: string) => void; reject: (e: Error) => void } | undefined;
+  let speakingText = "";
   let onPartial: ((text: string) => void) | undefined;
   let onSpeech: (() => void) | undefined;
   const close = () => {
@@ -114,11 +116,16 @@ export function nativeVoice(whisper: boolean, style?: string) {
   lines.on("line", (line) => {
     try {
       const reply = JSON.parse(line);
+      if (reply.event === "playback") {
+        face(expression(speakingText));
+        return;
+      }
       if (reply.event === "partial") {
         onPartial?.(reply.text);
         return;
       }
       if (reply.event === "speech") {
+        face("listening");
         onSpeech?.();
         return;
       }
@@ -156,7 +163,15 @@ export function nativeVoice(whisper: boolean, style?: string) {
         onPartial = undefined;
       }
     },
-    speak: (text: string) => send({ op: "speak", text }),
+    speak: async (text: string) => {
+      speakingText = text;
+      try {
+        return await send({ op: "speak", text });
+      } finally {
+        speakingText = "";
+        face("thinking");
+      }
+    },
     close,
   };
 }

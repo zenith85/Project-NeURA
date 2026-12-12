@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { startFace, stopFace, face, expression } from "./face.js";
 import * as chatgpt from "./chatgpt.js";
 import { nativeInstalled, nativeVoice, spokenText, installedStyles, spokenStyle, voiceAction, voiceLabel } from "./nativeVoice.js";
 import * as speech from "./speech.js";
@@ -565,6 +566,7 @@ async function runAgent(options, messages = createConversation(), signal, onAssi
 // ── Interactive mode ──────────────────────────────────────────────────────────
 async function startInteractive(options) {
     const prompt = await createSessionPrompt();
+    startFace();
     if (input.isTTY)
         input.resume();
     let messages = createConversation();
@@ -746,6 +748,7 @@ async function startInteractive(options) {
             checkpoints.push(checkpoint);
             activeCheckpoint = checkpoint;
             activeAbort = new AbortController();
+            face("thinking");
             try {
                 await runAgent({ ...sessionOptions, prompt: line }, messages, activeAbort.signal);
             }
@@ -757,11 +760,13 @@ async function startInteractive(options) {
             }
             finally {
                 activeAbort = undefined;
+                face("idle");
                 activeCheckpoint = undefined;
             }
         }
     }
     finally {
+        stopFace();
         removeKeys();
         prompt.close();
     }
@@ -1058,6 +1063,7 @@ async function speakOffline(text, voice) {
     if (process.platform !== "win32")
         return;
     const safeText = spokenText(text);
+    face(expression(safeText));
     await runWindowsPowerShell(`
 Add-Type -AssemblyName System.Speech
 $payload = [Console]::In.ReadToEnd() | ConvertFrom-Json
@@ -1171,6 +1177,7 @@ async function startVoiceMode(options, messages) {
         while (!leaving) {
             if (whisper)
                 printDim("Listening…");
+            face("listening");
             const prompt = (await listen()).trim();
             if (!prompt)
                 continue;
@@ -1250,6 +1257,7 @@ async function startVoiceMode(options, messages) {
             preview = undefined;
             turn = new AbortController();
             const signal = turn.signal;
+            face("thinking");
             const previous = messages.length;
             const label = options.cueMode === "off" ? "" : cues[nextCue++ % cues.length];
             let cue;
@@ -1307,6 +1315,7 @@ async function startVoiceMode(options, messages) {
             throw error;
     }
     finally {
+        face("idle");
         voiceEscape = undefined;
         worker?.close();
         local?.close();
@@ -2506,6 +2515,8 @@ async function loadMemoryContext() {
 function systemPrompt() {
     const memory = memoryContext ? `\n\n## Context\n\n${memoryContext}` : "";
     return `You are NeURA, an AI coding assistant running inside a local workspace.
+You have an animated digital face with expressive eyes and a mouth. In interactive Windows sessions it normally floats above other windows at the top center of the screen. The user can drag it or disable it with NEURA_FACE=0.
+Your face animates while you listen, think and speak. Your mouth moves during speech, and your expressions include happy, curious and concerned. When asked about your face, describe it as your own. Your eyes are graphics and give you no camera or screen access. Don't assume the face is currently visible or report its exact position or expression without evidence.
 
 Answer questions directly when possible. Show lists and tables inline unless the user asks for a file.
 Supertonic voices are offline synthesis styles. R1 through R8 are effects on installed styles. They are not MP3 files.

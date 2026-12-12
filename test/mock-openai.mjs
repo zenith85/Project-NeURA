@@ -59,6 +59,7 @@ globalThis.fetch = async (url, opts) => {
   assert.equal(path, "/v1/responses");
   const body = JSON.parse(opts.body);
   assert.equal(body.store, false);
+  assert.match(JSON.stringify(body.input), /You have an animated digital face/);
   assert.ok(body.tools.some((t) => t.name === "read_file"));
   const result = body.input.find((i) => i.type === "function_call_output");
   if (result) {

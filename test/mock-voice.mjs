@@ -38,6 +38,9 @@ cp.spawn = () => {
 syncBuiltinESMExports();
 global.fetch = async (url, { signal, body }) => {
   if (process.env.NEURA_TEST_VOICES) throw Error("Unexpected agent call");
+  const system = JSON.parse(body).messages.find(m => m.role === "system");
+  if (!system?.content.includes("You have an animated digital face"))
+    throw Error("Missing NeURA face description in voice mode");
   if (turn === 1)
     await new Promise((ok, reject) => {
       signal.addEventListener(

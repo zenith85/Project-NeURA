@@ -2,6 +2,10 @@
 
 NEURA is a local command-line AI coding agent for working inside a project workspace. It supports Anthropic, OpenAI, and Ollama providers and can read/search/edit files, run approved shell commands, use project memory and skills, and perform optional web searches.
 
+## Floating face on Windows
+
+An interactive `neura` session opens a small always-on-top face at the top center of the desktop. Drag it to reposition it. The eyes blink and change expression while listening, thinking and speaking. The face closes when the session ends. To disable it for the current PowerShell session, run `$env:NEURA_FACE = '0'` before starting NeURA.
+
 ## Requirements
 
 - Node.js 20 or newer
