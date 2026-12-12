@@ -91,6 +91,7 @@ export function nativeVoice(whisper: boolean, style?: string) {
     closed = false;
   let pending:
     { resolve: (s: string) => void; reject: (e: Error) => void } | undefined;
+  let onPartial: ((text: string) => void) | undefined;
   let onSpeech: (() => void) | undefined;
   const close = () => {
     if (closed) return;
@@ -113,6 +114,10 @@ export function nativeVoice(whisper: boolean, style?: string) {
   lines.on("line", (line) => {
     try {
       const reply = JSON.parse(line);
+      if (reply.event === "partial") {
+        onPartial?.(reply.text);
+        return;
+      }
       if (reply.event === "speech") {
         onSpeech?.();
         return;
@@ -143,7 +148,14 @@ export function nativeVoice(whisper: boolean, style?: string) {
     cancel: () => {
       if (!closed) child.stdin.write('{"op":"cancel"}\n');
     },
-    listen: () => send({ op: "listen" }),
+    listen: async (preview?: (text: string) => void) => {
+      onPartial = preview;
+      try {
+        return await send({ op: "listen" });
+      } finally {
+        onPartial = undefined;
+      }
+    },
     speak: (text: string) => send({ op: "speak", text }),
     close,
   };

@@ -86,6 +86,7 @@ export function nativeVoice(whisper, style) {
     const lines = createInterface({ input: child.stdout });
     let error = "", closed = false;
     let pending;
+    let onPartial;
     let onSpeech;
     const close = () => {
         if (closed)
@@ -109,6 +110,10 @@ export function nativeVoice(whisper, style) {
     lines.on("line", (line) => {
         try {
             const reply = JSON.parse(line);
+            if (reply.event === "partial") {
+                onPartial?.(reply.text);
+                return;
+            }
             if (reply.event === "speech") {
                 onSpeech?.();
                 return;
@@ -145,7 +150,15 @@ export function nativeVoice(whisper, style) {
             if (!closed)
                 child.stdin.write('{"op":"cancel"}\n');
         },
-        listen: () => send({ op: "listen" }),
+        listen: async (preview) => {
+            onPartial = preview;
+            try {
+                return await send({ op: "listen" });
+            }
+            finally {
+                onPartial = undefined;
+            }
+        },
         speak: (text) => send({ op: "speak", text }),
         close,
     };

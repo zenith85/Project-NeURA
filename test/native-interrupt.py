@@ -35,18 +35,16 @@ class TestOutput:
         time.sleep(len(samples) / self.rate)
 
 
-def listen(self, on_start=None):
+def listen(self, on_start=None, probe=None):
     global listens
     listens += 1
     if listens == 1:
-        return first
-    if listens == 2:
-        assert on_start and playing.wait(12), "No speech playback"
-        silence = np.zeros(512, dtype="f")
-        captured = self.detect([silence]*8 + blocks + [silence]*30, on_start)
-        assert heard.wait(2), "Playback did not stop"
-        assert captured is not None
-        return captured
+        def paced():
+            for pos in range(0, len(first)-511, 512):
+                time.sleep(.032)
+                yield first[pos:pos+512]
+            yield from [np.zeros(512, dtype="f")]*30
+        return self.detect(paced(), probe=probe)
     raise AssertionError("Unexpected microphone request")
 
 
@@ -55,10 +53,73 @@ def synth(text):
     return np.interp(np.arange(0,len(wave),rate/RATE),np.arange(len(wave)),wave).astype("f")
 
 
+class TestInput:
+    def __init__(self, callback, **kwargs):
+        self.callback = callback
+
+    def __enter__(self):
+        def feed():
+            assert playing.wait(12)
+            silence = np.zeros(512, dtype="f")
+            for samples in (ordinary, second):
+                blocks = [samples[i:i+512] for i in range(0,len(samples)-511,512)]
+                for block in [silence]*8 + blocks + [silence]*32:
+                    self.callback(block[:,None], 512, None, None)
+                if samples is ordinary:
+                    assert not heard.wait(.15), "Ordinary speech stopped playback"
+        threading.Thread(target=feed, daemon=True).start()
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def test_gate(transcripts, expected, interrupted):
+    watching = threading.Event()
+    watching.set()
+    events = []
+
+    class Script:
+        def detect(self, stream, started, probe):
+            for _ in range(5):
+                next(stream)
+            started()
+            return transcripts.pop(0)
+
+        def decode(self, text):
+            return text, "en"
+
+        def __init__(self, callback=None, **kwargs):
+            self.callback = callback
+
+        def __enter__(self):
+            for active in [True] * 5 + [False] * 5:
+                if not active and len(transcripts) == 2:
+                    watching.clear()
+                self.callback(np.zeros((512, 1)), 512, None, None)
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    sd.InputStream = Script
+    result = module["watch_for_wake"](Script(), Script(), watching, lambda: events.append(True))
+    assert result[0] == expected and events == interrupted, (result, events)
+
+
+test_gate(["Hey Neura!"], "", [True])
+test_gate(["Hey, Nura, change to M2."], "change to M2.", [True])
+test_gate(["Hey there!", "What time is it?"], "What time is it?", [])
+test_gate(["Neura can help.", "Change voice."], "Change voice.", [])
+
+
+assert module["WAKE"].sub("the wake phrase, ", "Hey Neura, hi") == "the wake phrase, hi"
+sd.InputStream = TestInput
 sd.OutputStream = TestOutput
 Detector.listen = listen
 speaker = Speaker("M2")
-first = synth("Hello, how are you today?")
-second = synth("Stop voice.")
-blocks = [second[i:i+512] for i in range(0,len(second)-511,512)]
+first = synth("Hello, how are you doing today? I would like to hear about the weather tomorrow morning.")
+ordinary = synth("Hello, how are you today?")
+second = synth("Hey Neura, stop voice.")
+
 module["serve"]()

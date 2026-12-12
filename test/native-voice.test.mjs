@@ -75,7 +75,7 @@ for (const local of [false, true]) test(
 );
 
 test(
-  "GPU speech detection stops neural playback and retains the interruption",
+  "GPU wake phrase interrupts playback and preserves the following command",
   {
     skip:
       process.env.NEURA_GPU_TEST !== "1" || !installedStyles().includes("M2"),
@@ -102,7 +102,16 @@ test(
     send({ op: "style", style: "M2" });
     await read();
     send({ op: "listen" });
-    assert.match((await read()).value, /hello/i);
+    const previews = [];
+    let message = await read();
+    while (message.event === "partial") {
+      previews.push(message.text);
+      message = await read();
+    }
+    assert.match(message.value, /hello/i);
+    assert.ok(previews.length >= 2, JSON.stringify(previews));
+    assert.ok(previews.some(text => text.length < message.value.length));
+    t.diagnostic("Live previews: " + previews.join(" | "));
     send({ op: "watch" });
     await read();
     send({
@@ -112,7 +121,8 @@ test(
     assert.equal((await read()).event, "speech");
     await read();
     send({ op: "listen" });
-    assert.match((await read()).value, /stop voice/i);
+    do { message = await read(); } while (message.event === "partial");
+    assert.match(message.value, /stop voice/i);
   },
 );
 
@@ -131,4 +141,13 @@ test("voice commands are local and ordinary conversation stays in chat", () => {
   assert.equal(voiceAction("Stop talking", false), "stop");
   for (let i = 1; i <= 8; i++)
     assert.equal(spokenStyle(voiceLabel("R"+i).split(" ")[1]), "R"+i);
+});
+
+test("echo filter suppresses playback and retains a second voice for wake detection", {
+  skip: process.env.NEURA_GPU_TEST !== "1" || !installedStyles().includes("F5") || !installedStyles().includes("M2"),
+}, () => {
+  const result = spawnSync(join(process.env.LOCALAPPDATA, "NeURA/speech/native/python.exe"),
+    [fileURLToPath(new URL("./native-echo.py", import.meta.url))],
+    {encoding: "utf8", timeout: 30000});
+  assert.equal(result.status, 0, result.stdout + result.stderr);
 });

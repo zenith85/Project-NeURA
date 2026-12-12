@@ -1,0 +1,53 @@
+"""Simulate delayed loudspeaker pickup and a second talker, without audio devices."""
+from pathlib import Path
+import runpy
+import numpy as np
+
+native = runpy.run_path(str(Path(__file__).parents[1] / "voice/native.py"))
+speaker = native["Speaker"]("F5")
+output, rate = speaker.render("Here are the voices that you can choose from today.", "en")
+speaker.set_style("M2")
+other, _ = speaker.render("Change the voice to M two.", "en")
+
+
+def resample(data):
+    return np.interp(np.arange(0, len(data), rate/16000), np.arange(len(data)), data)
+
+
+def check(delay, mixed):
+    detector = native["Detector"]()
+    ref = detector.reference
+    clean = resample(output)
+    clean = clean - .72 * np.roll(clean, 1)
+    mic = np.zeros(len(clean) + delay + 16000)
+    for offset, gain in [(0, .34), (87, .11), (213, -.06)]:
+        mic[delay+offset:delay+offset+len(clean)] += clean * gain
+    mic += np.random.default_rng(3).normal(0, .0002, len(mic))
+    start = 16000
+    if mixed:
+        speech = resample(other)
+        speech = speech[np.argmax(abs(speech) > .02):]
+        mic[start:start+len(speech)] += speech
+    events = []
+    pos = 0
+
+    def blocks():
+        nonlocal pos
+        sent = 0
+        for pos in range(0, len(mic)-511, 512):
+            while sent < len(output) and sent * 16000 / rate < pos + 512:
+                ref.push(output[sent:sent+rate//50], rate)
+                sent += rate//50
+            yield mic[pos:pos+512].astype("f")
+
+    recorded = detector.detect(blocks(), lambda: events.append(pos))
+    if mixed:
+        assert recorded is not None and len(events) == 1 and start <= events[0] < start + 16000, events
+    else:
+        assert recorded is None and not events, events
+    print("passed", delay, mixed, events)
+
+
+for delay in (711, 2537, 5319):
+    check(delay, False)
+    check(delay, True)

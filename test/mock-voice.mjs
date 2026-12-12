@@ -25,6 +25,7 @@ cp.spawn = () => {
         return;
       }
       if (job.op === "speak") console.log("SPOKEN", job.text);
+      if (job.op === "listen") queueMicrotask(() => reply({event: "partial", text: "Stop voice."}));
       const value = job.op === "listen" ? turns[turn++] : "";
       if (job.op === "watch" && !process.env.NEURA_TEST_VOICES && turn === 1)
         setTimeout(() => reply({ event: "speech" }), 50);

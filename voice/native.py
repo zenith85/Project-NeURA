@@ -10,6 +10,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 import uuid
 from collections import deque
+from queue import Queue, Full
 
 import numpy as np
 import onnxruntime as ort
@@ -170,11 +171,58 @@ class Speaker:
         return data, self.engine.sample_rate
 
 
+class PlaybackReference:
+    """Compare microphone frames with recent output, allowing for device latency."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.frames = deque(maxlen=32)
+        self.last_write = -1.0
+
+    def push(self, data, rate):
+        # Output is queued in 20 ms chunks. Keep a bounded history for room echo.
+        samples = np.interp(np.arange(0, len(data), rate/RATE),
+                            np.arange(len(data)), data).astype("f")
+        with self.lock:
+            now = time.monotonic()
+            if now - self.last_write > .65:
+                self.frames.clear()
+            self.frames.append(samples)
+            self.last_write = now
+
+    def filter(self, block):
+        with self.lock:
+            if not self.frames or time.monotonic() - self.last_write > .65:
+                return block
+            frames = tuple(self.frames)
+        n = len(block)
+        ref = np.concatenate(frames)
+        power = float(block @ block)
+        if len(ref) < n or power < 1e-10:
+            return block
+
+        # Normalized cross correlation finds the speaker-to-mic delay without
+        # assuming the input and output devices share a clock or buffer size.
+        sums = np.concatenate(([0.], np.cumsum(ref * ref, dtype=np.float64)))
+        energy = sums[n:] - sums[:-n]
+        dots = np.correlate(ref, block, mode="valid")
+        similarity = np.abs(dots) / np.sqrt(power * np.maximum(energy, 1e-10))
+        best = int(np.argmax(similarity))
+        score = similarity[best]
+        if score < .36:
+            return block
+        if score >= .68:
+            return np.zeros_like(block)
+        # With overlapping voices preserve the part not explained by playback.
+        gain = float(dots[best] / energy[best])
+        return block - gain * ref[best:best+n]
+
+
 class Detector:
     def __init__(self):
+        self.reference = PlaybackReference()
         self.vad = graph(ROOT/"vad/model.onnx")
 
-    def detect(self, blocks, on_start=None):
+    def detect(self, blocks, on_start=None, probe=None):
         # Silero at 16 kHz takes 512 new samples and 64 samples of context.
         state = np.zeros((2,1,128),np.float32)
         history = np.zeros(64,np.float32)
@@ -182,6 +230,7 @@ class Detector:
         recorded = []
         voiced = quiet = 0
         for block in blocks:
+            block = self.reference.filter(block)
             chunk = np.concatenate([history,block]).reshape(1,-1)
             probability,state = self.vad.run(None,{"input":chunk,"state":state,"sr":np.array(RATE,dtype=np.int64)})
             history = block[-64:]
@@ -195,6 +244,8 @@ class Detector:
                         on_start()
                 continue
             recorded.append(block)
+            if probe and len(recorded) >= 20 and len(recorded) % 5 == 0 and quiet < 6:
+                probe(recorded)
             if p>=0.35:
                 voiced+=1
                 quiet=0
@@ -207,10 +258,105 @@ class Detector:
                 voiced=quiet=0
         return None
 
-    def listen(self, on_start=None):
+    def listen(self, on_start=None, probe=None):
         with sd.InputStream(channels=1,dtype="float32",samplerate=RATE,blocksize=512) as stream:
             # Release an idle microphone after two minutes.
-            return self.detect((stream.read(512)[0][:,0].copy() for _ in range(3750)), on_start)
+            return self.detect((stream.read(512)[0][:,0].copy() for _ in range(3750)), on_start, probe)
+
+
+# Whisper spells the same spoken name differently across voices.
+WAKE = re.compile(r"\bhey[\s,!.?:-]+(?:neura|nura|nora|noora|neural|new\s+ra)\b[\s,!.?:-]*", re.I)
+
+
+class LiveTranscript:
+    """One in-flight preview per recognizer. Skip stale snapshots if decoding is slow."""
+    def __init__(self, recognizer, emit):
+        self.recognizer = recognizer
+        self.emit = emit
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.pending = None
+        self.previous = ""
+
+    def update(self, frames):
+        if self.pending is None or self.pending.done():
+            self.pending = self.pool.submit(self.preview, np.concatenate(frames))
+
+    def preview(self, samples):
+        text, _ = self.recognizer.decode(samples)
+        if WAKE.match(text):
+            text = WAKE.sub("", text, count=1)
+        if text and text != self.previous:
+            self.emit(event="partial", text=text)
+            self.previous = text
+
+    def finish(self):
+        # DirectML sessions cannot run two decodes concurrently. Drain the
+        # preview before the final pass, including on microphone failure.
+        if self.pending is not None:
+            self.pending.result()
+            self.pending = None
+        self.previous = ""
+
+
+def watch_for_wake(detector, recognizer, watching, interrupt, live=None):
+    # Snapshot the gate when audio arrives. A reply ending during decoding
+    # must never turn an old microphone echo into a fresh user request.
+    frames = Queue(maxsize=1024)
+    def capture(data, count, timing, status):
+        try:
+            frames.put_nowait((data[:, 0].copy(), watching.is_set()))
+        except Full:
+            pass
+
+    gated = True
+    recent = deque(maxlen=5)
+    confirmed = False
+
+    def blocks():
+        for _ in range(3750):
+            active_block, active = frames.get(timeout=5)
+            recent.append(active)
+            yield active_block
+
+    def started():
+        nonlocal gated
+        gated = any(recent)
+
+    def probe(recorded):
+        nonlocal confirmed
+        if not gated or confirmed:
+            if live:
+                live.update(recorded)
+        elif watching.is_set() and len(recorded) % 50 == 0:
+            text, _ = recognizer.decode(np.concatenate(recorded[-80:]))
+            if WAKE.search(text):
+                confirmed = True
+                interrupt()
+
+    with sd.InputStream(channels=1, dtype="float32", samplerate=RATE,
+                        blocksize=512, callback=capture):
+        stream = blocks()
+        while True:
+            try:
+                audio = detector.detect(stream, started, probe)
+            finally:
+                if live:
+                    live.finish()
+            if audio is None:
+                return "stop voice", "en"
+            text, lang = recognizer.decode(audio)
+            match = WAKE.search(text) if gated else WAKE.match(text)
+            if match:
+                if gated and not confirmed and watching.is_set():
+                    interrupt()
+                return text[match.end():].strip(), lang
+            if confirmed:
+                # A partial wake detection stopped playback. Never submit the
+                # full unverified transcript if the final decode disagrees.
+                return "", lang
+            if not gated:
+                return text, lang
+            # Ignore speech without the wake phrase, including residual echo.
 
 
 def self_test():
@@ -231,7 +377,7 @@ def self_test():
         assert re.sub(r"\W","",message.lower()) == re.sub(r"\W","",text.lower())
 
 
-def play_reply(speaker, text, language, cancelled):
+def play_reply(speaker, text, language, cancelled, reference=None):
     lang = "ar" if re.search(r"[\u0600-\u06ff]",text) else "ko" if re.search(r"[가-힣]",text) else language
     if lang in ("ar","ko") and not re.search(r"[\u0600-\u06ff가-힣]",text): lang="en"
     # Keep output latency low and check cancellation even during long sentences.
@@ -250,7 +396,10 @@ def play_reply(speaker, text, language, cancelled):
                     if cancelled.is_set():
                         stream.abort()
                         return
-                    stream.write(np.ascontiguousarray(data[pos:pos+block], dtype="float32"))
+                    samples = np.ascontiguousarray(data[pos:pos+block], dtype="float32")
+                    if reference is not None:
+                        reference.push(samples, rate)
+                    stream.write(samples)
 
 
 def serve():
@@ -258,6 +407,7 @@ def serve():
     language = "en"
     microphone = ThreadPoolExecutor(max_workers=1)
     capture = None
+    watching = threading.Event()
     speech_started = threading.Event()
     cancel = threading.Event()
     lock = threading.Lock()
@@ -274,7 +424,8 @@ def serve():
     def playback(text, lang):
         try:
             if not speech_started.is_set():
-                play_reply(speaker, text, lang, cancel)
+                safe_text = WAKE.sub("the wake phrase, ", text)
+                play_reply(speaker, safe_text, lang, cancel, detector.reference if detector else None)
             emit(value="")
         except Exception as exc:
             emit(error=str(exc))
@@ -286,6 +437,7 @@ def serve():
             if job["op"]=="init":
                 if job.get("whisper"):
                     recognizer = Whisper()
+                    live = LiveTranscript(recognizer, emit)
                     detector = Detector()
                     result = recognizer.name
                 if job.get("style"):
@@ -293,15 +445,24 @@ def serve():
             elif job["op"]=="watch":
                 if capture is not None: raise RuntimeError("Already listening")
                 speech_started.clear()
-                capture = microphone.submit(detector.listen, on_start)
+                watching.set()
+                capture = microphone.submit(watch_for_wake, detector, recognizer, watching, on_start, live)
             elif job["op"]=="listen":
-                audio = capture.result() if capture is not None else detector.listen()
-                capture = None
-                speech_started.clear()
-                if audio is None:
-                    result = "stop voice"
+                watching.clear()
+                if capture is not None:
+                    pending, capture = capture, None
+                    result, language = pending.result()
                 else:
-                    result,language = recognizer.decode(audio)
+                    try:
+                        audio = detector.listen(probe=live.update)
+                    finally:
+                        live.finish()
+                    if audio is None:
+                        result = "stop voice"
+                    else:
+                        result, language = recognizer.decode(audio)
+                        result = WAKE.sub("", result, count=1) if WAKE.match(result) else result
+                speech_started.clear()
             elif job["op"]=="style":
                 speaker.set_style(job["style"])
             elif job["op"]=="cancel":

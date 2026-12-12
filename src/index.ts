@@ -979,6 +979,28 @@ const cues = ["Hmm", "One moment", "Let me think"];
 let nextCue = 0;
 let voiceEscape: (()=>void) | undefined;
 
+async function listenWithPreview(worker: ReturnType<typeof nativeVoice>) {
+  let visible = false;
+  try {
+    return await worker.listen(text => {
+      if (!output.isTTY) return;
+      // Keep the preview on one row so corrections never leave old lines behind.
+      const chars = Array.from(text.replace(/[\x00-\x1f\x7f-\x9f]/g, " "));
+      let remaining = Math.max(0, (output.columns || 80) - 7);
+      let start = chars.length;
+      while (start > 0) {
+        remaining -= chars[start - 1].codePointAt(0)! > 127 ? 2 : 1;
+        if (remaining < 0) break;
+        start--;
+      }
+      output.write("\r\x1b[2K" + c.gray + "You: " + chars.slice(start).join("") + c.reset);
+      visible = true;
+    });
+  } finally {
+    if (visible) output.write("\r\x1b[2K");
+  }
+}
+
 function liveByDefault(cfg: Config) {
   return cfg.recognizer === "whisper" && (cfg.voice === "Off" || !!cfg.voice?.startsWith("Supertonic ")) && cfg.liveVoice !== false;
 }
@@ -1018,8 +1040,8 @@ async function startVoiceMode(options: CliOptions, messages: Message[]): Promise
       local = await speech.mediaPipeSession();
       local.open();
     }
-    const listen = whisper ? worker!.listen : local?.listen ?? listenOffline;
-    if (options.liveVoice) printWarn("Live mode keeps the microphone on during replies. Use headphones to prevent feedback.");
+    const listen = whisper ? () => listenWithPreview(worker!) : local?.listen ?? listenOffline;
+    if (options.liveVoice) printWarn("Live mode: say 'Hey Neura' to interrupt, then give your request. Speak normally while listening.");
     printDim("Say 'stop voice' to exit." + (whisper ? " Esc interrupts a reply or exits while listening." : ""));
     if(style) printDim("Say 'change voice', 'preview voices', 'change to M2' or 'Mochi'.");
     let choosing = false;
@@ -1291,7 +1313,7 @@ function printInteractiveHelp() {
   /clear                     reset context + screen
   /pwd                       show current workspace
   /voices                    select a reply voice by number
-  /voice [live|normal]       start voice chat, live by default with Whisper + Supertonic
+  /voice [live|normal]       start voice chat, say Hey Neura to interrupt live replies
 
   !<cmd>       run shell directly   e.g. !npm run build
   @<path>      attach image          e.g. what is this @screenshot.png
@@ -1484,7 +1506,7 @@ async function setup(existing?: Prompt) {
             if (selected === null) continue;
             cfg.voice = selected;
           } else if (setting === 3) {
-            cfg.liveVoice = await pick("Interruptions", ["Normal · pause microphone during replies", "Live · listen during replies (Whisper + Supertonic, use headphones)"]) === 2;
+            cfg.liveVoice = await pick("Interruptions", ["Normal · pause microphone during replies", "Live · say Hey Neura to interrupt (Whisper + Supertonic)"]) === 2;
           } else {
             const mode = await pick("Thinking cues", ["Spoken and text (Supertonic)", "Text only", "Off"]);
             cfg.cueMode = mode === 1 ? "spoken" : mode === 2 ? "text" : "off";
