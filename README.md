@@ -175,3 +175,9 @@ If an API request fails, run `neura doctor`, check the provider/model configurat
 ## Security notes
 
 NEURA can execute shell commands and modify files. Normal operations ask for confirmation. Avoid `--yes` for untrusted prompts or repositories. Keep API keys private and review changes before committing them.
+
+### Windows terminal controls
+
+Say or type "Move your CMD window to the left", "Snap the terminal right", "Center this window", or "Maximize the terminal". NeURA handles these locally. Keep the NeURA tab selected and allow application titles. Moving a Windows Terminal window moves all its tabs together. Left and right use half the current monitor's work area.
+
+If ChatGPT completes a request without text or a tool call, NeURA retries that request once. Voice mode announces a second empty reply and whether local tool results were received. Earlier actions are not rolled back.

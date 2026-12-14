@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { windowAction, positionTerminal } from "./window.js";
 import { startFace, stopFace, face, expression, weatherForReply } from "./face.js";
 import * as chatgpt from "./chatgpt.js";
 import { nativeInstalled, nativeVoice, spokenText, installedStyles, spokenStyle, voiceAction, voiceLabel } from "./nativeVoice.js";
@@ -394,6 +395,20 @@ async function chat(options, messages, signal, onDelta, forceJson = false) {
 }
 // ── Agent loop ────────────────────────────────────────────────────────────────
 async function runAgent(options, messages = createConversation(), signal, onAssistantText) {
+    const layout = windowAction(options.prompt);
+    if (layout) {
+        signal?.throwIfAborted();
+        let reply;
+        try {
+            reply = await positionTerminal(layout, signal);
+        }
+        finally {
+            setTerminalTitle(options);
+        }
+        console.log(reply);
+        await onAssistantText?.(reply);
+        return;
+    }
     const { text: promptText, images: promptImages } = await extractInlineImages(options.prompt);
     const finishReply = async (text) => {
         const weather = weatherForReply(promptText, text);
@@ -1303,8 +1318,24 @@ async function startVoiceMode(options, messages, natural = false) {
                 });
             }
             catch (error) {
-                if (!signal.aborted)
+                if (!signal.aborted) {
                     printWarn(toMessage(error));
+                    if (error instanceof chatgpt.EmptyReply) {
+                        finishCue();
+                        await cue;
+                        const partial = messages.slice(previous);
+                        const ran = partial.some(m => m.role === "tool");
+                        if (partial.length === 1 && partial[0].role === "user")
+                            messages.splice(previous);
+                        const notice = ran
+                            ? "I received tool results, but ChatGPT returned no final answer. I've stopped. Check the results before retrying."
+                            : "ChatGPT returned no answer after a retry. I've stopped without running a local tool this turn.";
+                        if (!signal.aborted && options.voice !== "Off") {
+                            const speech = style ? worker.speak(notice) : speakOffline(notice, options.voice);
+                            await speech.catch(() => { });
+                        }
+                    }
+                }
             }
             finally {
                 finishCue();
@@ -2548,6 +2579,7 @@ Your face can animate rain, wind, sunshine or clouds during weather answers. Whe
 Your wake phrase is "Hey Echo" for interrupting native voice replies. Echo is a wake word, and your name is NeURA.
 Supertonic voices are offline synthesis styles. R1 through R8 are effects on installed styles. They are not MP3 files.
 When asked about available voices, list these installed neural styles inline: ${installedStyles().map(voiceLabel).join(", ") || "none"}.
+On Windows users can say move your CMD window left or right, center the terminal, or maximize the terminal. The app handles these commands locally.
 Use /voices for selection and /voice for spoken controls. Never search files or run shell commands to handle voice preferences or claim you changed a setting yourself.
 Use the provided tools only when needed. If native tool calling is available, use it. Otherwise respond with a single JSON object — no markdown, no prose:
 - To call a tool: {"action":"<tool_name>","args":{...}}

@@ -320,6 +320,10 @@ export function inputs(messages: Message[]) {
   return items;
 }
 
+export class EmptyReply extends Error {
+  constructor() { super("ChatGPT returned no text or tool calls."); }
+}
+
 export async function respond(
   model: string,
   messages: Message[],
@@ -327,12 +331,15 @@ export async function respond(
   signal?: AbortSignal,
   onDelta?: (delta: string, full: string) => void,
 ) {
-  const res = await request(
-    "/responses",
-    { model, store: false, stream: true, input: inputs(messages), tools },
-    signal,
-  );
-  return consume(res, onDelta);
+  const body = { model, store: false, stream: true, input: inputs(messages), tools };
+  const attempt = async () => consume(await request("/responses", body, signal), onDelta);
+  try { return await attempt(); }
+  catch (error) {
+    if (!(error instanceof EmptyReply)) throw error;
+    signal?.throwIfAborted();
+    console.warn("ChatGPT returned no text or tool calls. Retrying once...");
+    return attempt();
+  }
 }
 export async function consume(
   res: Response,
@@ -396,7 +403,7 @@ export async function consume(
               if (content) onDelta?.(content, content);
             }
           }
-          if (!content && !calls.length) throw Error("Empty ChatGPT response.");
+          if (!content.trim() && !calls.length) throw new EmptyReply();
           return {
             content,
             searched,

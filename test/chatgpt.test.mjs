@@ -35,6 +35,9 @@ test("browser consent and NeURA's own tool loop with a simulated OpenAI service"
   const result = run("run", "Inspect example.txt");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /NEURA_TOOL_OK/);
+  const empty = run("run","empty retry test");
+  assert.equal((empty.stderr.match(/Retrying once/g) ?? []).length,1);
+  assert.match(empty.stderr, /ChatGPT returned no text or tool calls/g);
   const weather = run("run", "Search the web for weather in Seoul");
   assert.match(weather.stdout, /Cloudy in Seoul/);
   assert.match(weather.stdout, /Web search completed/);

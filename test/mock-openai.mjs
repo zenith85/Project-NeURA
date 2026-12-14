@@ -59,6 +59,8 @@ globalThis.fetch = async (url, opts) => {
   assert.equal(path, "/v1/responses");
   const body = JSON.parse(opts.body);
   assert.equal(body.store, false);
+  if (body.input.at(-1).content?.includes("empty retry test"))
+    return new Response('data: {"type":"response.completed","response":{"output":[]}}\n');
   assert.match(JSON.stringify(body.input), /You have an animated digital face/);
   assert.ok(body.tools.some((t) => t.name === "read_file"));
   assert.deepEqual(body.tools.filter(t => t.type === "web_search" || t.name === "web_search"),
