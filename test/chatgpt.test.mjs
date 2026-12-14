@@ -35,6 +35,10 @@ test("browser consent and NeURA's own tool loop with a simulated OpenAI service"
   const result = run("run", "Inspect example.txt");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /NEURA_TOOL_OK/);
+  const learned=run("run","Learn how to write test notes","--yes");
+  assert.match(learned.stdout,/I learned Test notes/,learned.stderr+learned.stdout);
+  assert.match(run("run","What skills do you know?").stdout,/Test notes  Organize test notes/);
+  assert.match(run("run","Hide the panel").stdout,/Skill List hidden/);
   const empty = run("run","empty retry test");
   assert.equal((empty.stderr.match(/Retrying once/g) ?? []).length,1);
   assert.match(empty.stderr, /ChatGPT returned no text or tool calls/g);

@@ -59,6 +59,10 @@ globalThis.fetch = async (url, opts) => {
   assert.equal(path, "/v1/responses");
   const body = JSON.parse(opts.body);
   assert.equal(body.store, false);
+  if(body.input.at(-1).content==="write test notes") {
+    const text=JSON.stringify({name:"Test notes",description:"Organize test notes",body:"Read the supplied notes and group observations by topic. Check that each observation is included."});
+    return new Response("data: "+JSON.stringify({type:"response.completed",response:{output:[{type:"message",content:[{text}]}]}})+"\n");
+  }
   if (body.input.at(-1).content?.includes("empty retry test"))
     return new Response('data: {"type":"response.completed","response":{"output":[]}}\n');
   assert.match(JSON.stringify(body.input), /You have an animated digital face/);

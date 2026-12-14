@@ -189,3 +189,12 @@ With the ChatGPT provider and a source checkout with dependencies installed, say
 The build and Node tests execute proposed code with your account permissions. The copy is not a security sandbox. With auto-approval enabled, nearby speech can trigger this workflow without confirmation. Disable auto-approval in setup to require confirmation before validation and installation.
 
 After validation, NeURA saves the previous source and compiled files under ~/.neura/repairs and prints the backup path. Restart to load the change. Repairs do not automatically commit or push.
+
+### Skill List and new features
+
+In an interactive Windows session, say "What skills do you know?" or "Show the panel". The draggable Skill List opens on the right. Say "Hide the panel" or use the close button to dismiss it. /skills also refreshes the list. Other terminals receive a text listing.
+
+- "Learn how to write meeting summaries" asks ChatGPT for reusable Markdown instructions. NeURA checks the format, saves the skill under ~/.neura/skills, and reloads it immediately. The panel shows the new entry. This does not install software or grant permissions. "Undo the last skill" archives the most recent unmodified learned file after confirmation.
+- "Add a feature to count words in my notes" requests a TypeScript change to the NeURA source checkout. ChatGPT can use web search. Review the displayed changes and press Y to permit a local build, test run and installation if checks pass. Proposed code runs with your account permissions. Existing tests cannot guarantee the new behavior. Restart after installation. "Roll back the last feature" restores backed-up files after confirmation if they are unchanged since installation.
+
+Learning and development use ChatGPT. They send the request and potentially relevant source or diagnostics to the service. Auto-approval applies to saving instructions. Code features and rollback require keyboard confirmation.

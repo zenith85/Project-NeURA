@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { libraryAction, showPanel, hidePanel, draftSkill, saveSkill, undoSkill } from "./library.js";
+import { features, rollback } from "./features.js";
 import { repair, repairRequest } from "./repair.js";
 import { windowAction, positionTerminal } from "./window.js";
 
@@ -447,6 +449,84 @@ async function runAgent(
   signal?: AbortSignal,
   onAssistantText?: (text: string) => Promise<void> | void
 ) {
+  const library = libraryAction(options.prompt);
+  if (library) {
+    const say = async (text:string) => {
+      signal?.throwIfAborted();
+      console.log(text);
+      await onAssistantText?.(text);
+    };
+    const refresh = async () => {
+      loadedSkills = options.skillsEnabled === false ? [] : await loadSkills();
+      if (messages[0]?.role === "system") messages[0] = createConversation()[0];
+    };
+    const panel = async (status:string,open=true) => showPanel(loadedSkills,await features(),status,open);
+    const run = async () => {
+      signal?.throwIfAborted();
+      if (library.kind==="hide") {
+        hidePanel();
+        return "Skill List hidden.";
+      }
+      await refresh();
+      if (library.kind==="show") {
+        const visible=await panel(options.skillsEnabled===false?"Custom skills disabled":"Ready");
+        return visible ? "Here are my skills. Take a look at the panel." : "Here are my skills in the terminal.";
+      }
+      if (library.kind==="rollback" || library.kind==="undo") {
+        const code=library.kind==="rollback";
+        await confirm(code?"Restore the previous code for my last feature?":"Archive my last learned skill?",{yes:false,turnSignal:signal});
+        const result=code ? await rollback() : await undoSkill(globalSkillsDir);
+        await refresh();
+        await panel(result);
+        return result;
+      }
+      if (options.provider!=="chatgpt") return "Switch to ChatGPT to learn skills or develop features.";
+      if (library.kind==="learn" && options.skillsEnabled===false) return "Enable skills in setup first.";
+      const status=(library.kind==="learn"?"Learning ":"Developing ")+library.topic;
+      await panel(status);
+      if(library.kind==="feature"){
+        const result=await repair(library.topic,{
+          feature:true, model:options.model,maxSteps:options.maxSteps,signal,
+          report:async text=>{await panel(text,false); await say(text);},
+          approve:async files=>{
+            await say("Please review the feature in the terminal. Press Y to allow local testing and installation.");
+            await confirm("Run proposed code with your account permissions and install if tests pass? "+files.join(", "),{yes:false,turnSignal:signal});
+          }
+        });
+        await panel(result.slice(0,140),false);
+        return result;
+      }
+      await say(status+". I'm preparing reusable instructions.");
+      const skill=await draftSkill(library.topic,options.model,signal);
+      if(loadedSkills.some(s=>s.name.toLowerCase()===skill.name.toLowerCase())){
+        await panel("Already in the library",false);
+        return "I already have a skill named "+skill.name+". I kept the existing version.";
+      }
+      console.log("Proposed skill",skill.name,skill.description,"\n"+skill.body);
+      await panel("Checking "+skill.name,false);
+      await confirm("Save "+skill.name+" to your skill library?",options);
+      signal?.throwIfAborted();
+      const file=await saveSkill(globalSkillsDir,skill);
+      await refresh();
+      if(!loadedSkills.some(s=>s.source===file && s.body===skill.body)){
+        await rm(file);
+        await refresh();
+        throw Error("Skill failed to reload.");
+      }
+      await panel("Just learned "+skill.name,false);
+      return "I learned "+skill.name+". It's ready to use.";
+    };
+    let result:string;
+    try { result=await run(); }
+    catch(error){
+      if(signal?.aborted) { void panel("Interrupted",false).catch(()=>{}); signal.throwIfAborted(); }
+      result=toMessage(error);
+      await panel("Stopped. "+result.slice(0,120),false).catch(()=>{});
+    }
+    messages.push({role:"user",content:options.prompt},{role:"assistant",content:result});
+    await say(result);
+    return;
+  }
   const issue = repairRequest(options.prompt);
   if (issue !== undefined) {
     const report = async (text:string) => {
@@ -717,6 +797,7 @@ async function startInteractive(options: CliOptions) {
             yes: before.autoApprove !== cfg.autoApprove ? !!cfg.autoApprove : sessionOptions.yes };
 
           loadedSkills = cfg.skillsEnabled === false ? [] : await loadSkills().catch(() => []);
+          await showPanel(loadedSkills,await features(),cfg.skillsEnabled===false?"Custom skills disabled":"Ready",false);
           memoryContext = cfg.memoryEnabled === false ? "" : await loadMemoryContext().catch(() => "");
           if (messages[0]?.role === "system") messages[0] = createConversation()[0];
           setTerminalTitle(sessionOptions);
@@ -796,6 +877,7 @@ async function startInteractive(options: CliOptions) {
       }
     }
   } finally {
+    hidePanel();
     stopFace();
     removeKeys();
     prompt.close();
@@ -1302,9 +1384,9 @@ async function runInteractiveCommand(commandLine: string, options: CliOptions, m
       if (!skill) { printWarn(`Skill '${value}' not found.`); return false; }
       printHeader(`skill: ${skill.name}`); console.log(skill.body); return false;
     }
-    if (!loadedSkills.length) { printDim("No skills loaded. Add .md files to ~/.neura/skills/ or .neura/skills/."); return false; }
-    printHeader("skills");
-    for (const s of loadedSkills) console.log(`  ${c.bold}${s.name}${c.reset}  ${c.gray}${s.description}${c.reset}`);
+    loadedSkills = options.skillsEnabled === false ? [] : await loadSkills();
+    if(messages[0]?.role==="system") messages[0]=createConversation()[0];
+    await showPanel(loadedSkills,await features(),"Ready");
     return false;
   }
 
@@ -2274,6 +2356,7 @@ Your face can animate rain, wind, sunshine or clouds during weather answers. Whe
 Your wake phrase is "Hey Echo" for interrupting native voice replies. Echo is a wake word, and your name is NeURA.
 Supertonic voices are offline synthesis styles. R1 through R8 are effects on installed styles. They are not MP3 files.
 When asked about available voices, list these installed neural styles inline: ${installedStyles().map(voiceLabel).join(", ") || "none"}.
+Users can say show the panel, hide the panel, learn how to followed by a task, or add a feature to followed by a specific change. These are local commands. Never claim installation without a confirmed result.
 On Windows users can say move your CMD window left or right, center the terminal, or maximize the terminal. The app handles these commands locally.
 Use /voices for selection and /voice for spoken controls. Never search files or run shell commands to handle voice preferences or claim you changed a setting yourself.
 Use the provided tools only when needed. If native tool calling is available, use it. Otherwise respond with a single JSON object — no markdown, no prose:
