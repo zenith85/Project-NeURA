@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { repair, repairRequest } from "./repair.js";
 import { windowAction, positionTerminal } from "./window.js";
 import { startFace, stopFace, face, expression, weatherForReply } from "./face.js";
 import * as chatgpt from "./chatgpt.js";
@@ -395,6 +396,30 @@ async function chat(options, messages, signal, onDelta, forceJson = false) {
 }
 // ── Agent loop ────────────────────────────────────────────────────────────────
 async function runAgent(options, messages = createConversation(), signal, onAssistantText) {
+    const issue = repairRequest(options.prompt);
+    if (issue !== undefined) {
+        const report = async (text) => {
+            signal?.throwIfAborted();
+            console.log(text);
+            await onAssistantText?.(text);
+        };
+        let result;
+        try {
+            result = options.provider !== "chatgpt" ? "Switch to ChatGPT for self repair." :
+                await repair(issue, {
+                    model: options.model, maxSteps: options.maxSteps, signal, report,
+                    approve: files => confirm("Build, test and install a passing repair to " + files.join(", ") + "?", options)
+                });
+        }
+        catch (error) {
+            signal?.throwIfAborted();
+            printWarn(toMessage(error));
+            result = "I couldn't complete the repair. Check the terminal for details.";
+        }
+        messages.push({ role: "user", content: options.prompt }, { role: "assistant", content: result });
+        await report(result);
+        return;
+    }
     const layout = windowAction(options.prompt);
     if (layout) {
         signal?.throwIfAborted();
