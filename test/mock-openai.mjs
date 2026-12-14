@@ -61,6 +61,23 @@ globalThis.fetch = async (url, opts) => {
   assert.equal(body.store, false);
   assert.match(JSON.stringify(body.input), /You have an animated digital face/);
   assert.ok(body.tools.some((t) => t.name === "read_file"));
+  assert.deepEqual(body.tools.filter(t => t.type === "web_search" || t.name === "web_search"),
+    [{type: "web_search", external_web_access: true}]);
+  if (body.input.at(-1).content?.includes("latest Node release")) {
+    await new Promise((_, reject) => opts.signal.addEventListener("abort", () => {
+      console.log("WEB SEARCH INTERRUPTED");
+      reject(opts.signal.reason);
+    }, {once: true}));
+  }
+  if (body.input.at(-1).content?.includes("weather in Seoul")) {
+    const output = [
+      { type: "web_search_call", status: "completed" },
+      { type: "message", content: [{ text: "Cloudy in Seoul.", annotations: [
+        { type: "url_citation", url: "https://example.org/weather" }
+      ] }] }
+    ];
+    return new Response("data: " + JSON.stringify({type:"response.completed", response:{output}}) + "\n");
+  }
   const result = body.input.find((i) => i.type === "function_call_output");
   if (result) {
     assert.match(result.output, /LOCAL_TOOL_RESULT/);

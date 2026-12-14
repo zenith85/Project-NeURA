@@ -41,7 +41,7 @@ for (const local of [false, true]) test(
         fileURLToPath(new URL("../dist/index.js", import.meta.url)),
       ],
       {
-        input: "/voice\n/exit\n",
+        input: local ? "/voice\n/exit\n" : "/voice live\n/exit\n",
         encoding: "utf8",
         timeout: 12000,
         cwd: home,
@@ -124,6 +124,16 @@ test(
     send({ op: "listen" });
     do { message = await read(); } while (message.event === "partial");
     assert.match(message.value, /stop voice/i);
+
+    send({ op: "watch", natural: true });
+    await read();
+    send({ op: "speak", text: "Here is another long answer for you to interrupt." });
+    assert.equal((await read()).event, "playback");
+    assert.equal((await read()).event, "speech");
+    do { message = await read(); } while (message.event === "partial");
+    send({ op: "listen" });
+    do { message = await read(); } while (message.event === "partial");
+    assert.match(message.value, /hello/i);
   },
 );
 

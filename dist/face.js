@@ -23,6 +23,24 @@ export function stopFace() {
     windowProcess?.kill();
     windowProcess = undefined;
 }
+export function weatherForReply(question, reply) {
+    if (!/\b(weather|forecast|rain(?:y|ing|fall|s)?|wind[ys]?|sun|sunny|sunshine|clouds?|cloudy|umbrella|temperature|skies|storm\w*|drizzle|showers?|overcast|breezy)\b/i.test(question))
+        return;
+    const conditions = reply.toLowerCase().replace(/[*_]/g, "")
+        .replace(/\b(?:no|without|not|won['’]t|isn['’]t|zero|0%)\s+(?:chance of |sign of |any |much |going to |be )?(?:rain\w*|showers?|cloud\w*|wind\w*|sun\w*|storms?|clear)\b/g, "");
+    if (/\b(?:can't|cannot|couldn't|unable to|don’t know|don't know)\s+(?:tell|check|verify|confirm|say|determine|whether|if)\b/.test(conditions))
+        return;
+    const match = conditions.match(/\b(rain(?:y|ing|fall|s)?|drizzl(?:e|ing)|showers?|thunderstorms?|wind[ys]?|gust(?:y|s)|breezy|strong winds?|high winds?|sunny|sunshine|sun|clear(?! (?:answer|data|information|forecast|picture))|clouds?|cloudy|overcast)\b/);
+    if (!match)
+        return;
+    if (/^(rain|drizz|shower|thunder)/.test(match[0]))
+        return "rain";
+    if (/wind|gust|breez/.test(match[0]))
+        return "wind";
+    if (/^(sun|clear)/.test(match[0]))
+        return "sun";
+    return "cloud";
+}
 export function face(state) {
     const pipe = windowProcess?.stdin;
     if (pipe?.writable)

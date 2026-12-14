@@ -33,6 +33,24 @@ $size = [Math]::Min(208, [Math]::Max(120, $area.Width * 0.1))
     </Border>
    </Border>
    <Path Data="M 37,29 Q 45,23 59,23 L 122,23" Stroke="#30FFFFFF" StrokeThickness="2" StrokeStartLineCap="Round"/>
+   <Canvas Name="weather" Canvas.Left="100" Canvas.Top="49" Visibility="Hidden">
+    <Canvas.Effect><DropShadowEffect BlurRadius="8" ShadowDepth="0" Opacity=".6" Color="#66F3E4"/></Canvas.Effect>
+    <Canvas.Resources>
+     <Style TargetType="Path">
+      <Setter Property="Stroke" Value="#66F3E4"/>
+      <Setter Property="StrokeThickness" Value="4"/>
+      <Setter Property="StrokeStartLineCap" Value="Round"/>
+      <Setter Property="StrokeEndLineCap" Value="Round"/>
+      <Setter Property="StrokeLineJoin" Value="Round"/>
+     </Style>
+    </Canvas.Resources>
+    <Path Name="cloud" Data="M -21,9 C -37,9 -37,-12 -22,-12 C -17,-30 9,-30 14,-13 C 34,-17 38,9 21,9 Z"/>
+    <Path Name="rain" Data="M -16,13 l -4,7 M 0,13 l -4,7 M 16,13 l -4,7"/>
+    <Path Name="wind" Data="M -32,-6 H 7 C 23,-6 18,-25 7,-18 M -41,2 H 29 C 44,2 42,-15 31,-11 M -23,10 H 11 C 25,10 22,25 12,20"/>
+    <Path Name="sun" Data="M -12,0 A 12,12 0 1 0 12,0 A 12,12 0 1 0 -12,0 M 0,-19 V -24 M 0,19 V 24 M -19,0 H -24 M 19,0 H 24 M 13,13 L 17,17 M -13,-13 L -17,-17 M -13,13 L -17,17 M 13,-13 L 17,-17">
+     <Path.RenderTransform><RotateTransform/></Path.RenderTransform>
+    </Path>
+   </Canvas>
    <Canvas Name="gaze" Width="200" Height="180">
     <Rectangle Name="leftEye" Style="{StaticResource eye}" Canvas.Left="43" Canvas.Top="63"/>
     <Rectangle Name="rightEye" Style="{StaticResource eye}" Canvas.Left="114" Canvas.Top="63"/>
@@ -52,6 +70,10 @@ $eyes = @($window.FindName('leftEye'),$window.FindName('rightEye'))
 $gaze = $window.FindName('gaze')
 $smile = $window.FindName('smile')
 $meter = $window.FindName('meter')
+$weather = $window.FindName('weather')
+$symbols = @{}
+foreach ($name in 'cloud','rain','wind','sun') { $symbols[$name] = $window.FindName($name) }
+$weatherUntil = 0
 $bars = foreach ($i in 0..6) {
     $bar = [Windows.Shapes.Rectangle]::new()
     $bar.Width = 5
@@ -72,9 +94,19 @@ $clock = [Diagnostics.Stopwatch]::StartNew()
 $state = ''
 $nextBlink = 2.8
 function Set-FaceState([string]$value) {
+    if ($symbols.ContainsKey($value)) {
+        $script:weatherUntil = $clock.Elapsed.TotalSeconds + 9
+        foreach ($name in $symbols.Keys) {
+            $symbols[$name].Opacity = [int]($name -eq $value -or ($name -eq 'cloud' -and $value -eq 'rain'))
+        }
+        $weather.Visibility = 'Visible'
+        $value = 'idle'
+        $script:state = ''
+    }
     if (!$palette.ContainsKey($value) -or $script:state -eq $value) { return }
     $script:state = $value
-    $brush = [Windows.Media.BrushConverter]::new().ConvertFromString($palette[$value])
+    $color = if ($weatherUntil) { $palette.idle } else { $palette[$value] }
+    $brush = [Windows.Media.BrushConverter]::new().ConvertFromString($color)
     foreach ($eye in $eyes) {
         $eye.Fill = $brush
         $eye.Effect.Color = $brush.Color
@@ -96,6 +128,22 @@ function Update-Face {
     $dx = 0
     if ($state -eq 'thinking') { $dx = 9*[Math]::Sin($t*2); $dy = -8 }
     if ($state -eq 'happy') { $dy = -5 + 3*[Math]::Sin($t*9) }
+    if ($weatherUntil -and $t -ge $weatherUntil) {
+        $script:weatherUntil = 0
+        $weather.Visibility = 'Hidden'
+        $restore = $state
+        $script:state = ''
+        Set-FaceState $restore
+    }
+    if ($weatherUntil) {
+        $dy = 24 + 1.5*[Math]::Sin($t*2)
+        $dx = 0
+        $symbols.sun.RenderTransform.Angle = ($t*24)%360
+        [Windows.Controls.Canvas]::SetLeft($symbols.wind, 10*[Math]::Sin($t*3))
+        [Windows.Controls.Canvas]::SetLeft($weather, 100 + 5*[Math]::Sin($t*1.6))
+        [Windows.Controls.Canvas]::SetTop($symbols.rain, ($t*15)%7)
+    }
+    [Windows.Controls.Canvas]::SetTop($meter, $(if ($weatherUntil) { 155 } else { 135 }))
     [Windows.Controls.Canvas]::SetLeft($gaze, $dx)
     [Windows.Controls.Canvas]::SetTop($gaze, $dy)
     for ($i=0; $i -lt 2; $i++) {
@@ -112,6 +160,7 @@ function Update-Face {
             'concerned' { $angle = $side*16; $h = 35; $lift = 5 }
             'speaking' { $h += 3*[Math]::Sin($t*7) }
         }
+        if ($weatherUntil) { $h *= .78 }
         $eye.Height = $h*$blink
         $eye.RenderTransform.Angle = $angle
         [Windows.Controls.Canvas]::SetTop($eye, 86 + $lift - $eye.Height/2)

@@ -264,6 +264,7 @@ export async function respond(model, messages, tools, signal, onDelta) {
 }
 export async function consume(res, onDelta) {
     let buffer = "", content = "";
+    let searched = false;
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
     try {
         while (true) {
@@ -278,6 +279,8 @@ export async function consume(res, onDelta) {
                 if (!raw || raw === "[DONE]")
                     continue;
                 const event = JSON.parse(raw);
+                if (event.type === "response.web_search_call.completed")
+                    searched = true;
                 if (event.type === "response.output_text.delta") {
                     content += event.delta;
                     onDelta?.(event.delta, content);
@@ -286,8 +289,21 @@ export async function consume(res, onDelta) {
                     throw Error("ChatGPT response failed or incomplete.");
                 if (event.type === "response.completed") {
                     const r = event.response;
+                    const sources = new Set();
                     const calls = [];
                     for (const item of r.output) {
+                        if (item.type === "web_search_call" && item.status === "completed")
+                            searched = true;
+                        if (item.type === "message") {
+                            for (const part of item.content) {
+                                for (const note of part.annotations ?? []) {
+                                    if (note.type !== "url_citation" || typeof note.url !== "string")
+                                        continue;
+                                    if (/^https?:\/\/[^\s\x00-\x1f]+$/i.test(note.url))
+                                        sources.add(note.url);
+                                }
+                            }
+                        }
                         if (item.type === "function_call")
                             calls.push({
                                 id: item.call_id,
@@ -296,15 +312,20 @@ export async function consume(res, onDelta) {
                                     arguments: JSON.parse(item.arguments),
                                 },
                             });
-                        if (item.type === "message" && !content)
+                        if (item.type === "message" && !content) {
                             content = item.content
                                 .map((part) => part.text ?? part.refusal ?? "")
                                 .join("");
+                            if (content)
+                                onDelta?.(content, content);
+                        }
                     }
                     if (!content && !calls.length)
                         throw Error("Empty ChatGPT response.");
                     return {
                         content,
+                        searched,
+                        sources: [...sources].filter(url => !content.includes(url)).slice(0, 5),
                         tool_calls: calls,
                         promptTokens: r.usage?.input_tokens ?? 0,
                         completionTokens: r.usage?.output_tokens ?? 0,

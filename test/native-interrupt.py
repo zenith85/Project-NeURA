@@ -58,14 +58,16 @@ class TestInput:
         self.callback = callback
 
     def __enter__(self):
+        natural_run = heard.is_set()
+        playing.clear()
         def feed():
             assert playing.wait(12)
             silence = np.zeros(512, dtype="f")
-            for samples in (ordinary, second):
+            for samples in ((ordinary,) if natural_run else (ordinary, second)):
                 blocks = [samples[i:i+512] for i in range(0,len(samples)-511,512)]
                 for block in [silence]*8 + blocks + [silence]*32:
                     self.callback(block[:,None], 512, None, None)
-                if samples is ordinary:
+                if samples is ordinary and not natural_run:
                     assert not heard.wait(.15), "Ordinary speech stopped playback"
         threading.Thread(target=feed, daemon=True).start()
         return self
@@ -74,13 +76,14 @@ class TestInput:
         return False
 
 
-def test_gate(transcripts, expected, interrupted):
+def test_gate(transcripts, expected, interrupted, natural=False):
     watching = threading.Event()
     watching.set()
     events = []
 
     class Script:
-        def detect(self, stream, started, probe):
+        def detect(self, stream, started, probe, guard_echo=False):
+            assert guard_echo == natural
             for _ in range(5):
                 next(stream)
             started()
@@ -103,23 +106,26 @@ def test_gate(transcripts, expected, interrupted):
             pass
 
     sd.InputStream = Script
-    result = module["watch_for_wake"](Script(), Script(), watching, lambda: events.append(True))
+    result = module["watch_for_wake"](Script(), Script(), watching, lambda: events.append(True), natural=natural)
     assert result[0] == expected and events == interrupted, (result, events)
 
 
-test_gate(["Hey Neura!"], "", [True])
+test_gate(["Wait, go back."], "Wait, go back.", [True], natural=True)
+test_gate(["Hey Echo!"], "", [True])
+test_gate(["Hey, Echo, change to M2."], "change to M2.", [True])
+test_gate(["Echo!", "What time is it?"], "What time is it?", [])
 test_gate(["Hey, Nura, change to M2."], "change to M2.", [True])
 test_gate(["Hey there!", "What time is it?"], "What time is it?", [])
 test_gate(["Neura can help.", "Change voice."], "Change voice.", [])
 
 
-assert module["WAKE"].sub("the wake phrase, ", "Hey Neura, hi") == "the wake phrase, hi"
+assert module["WAKE"].sub("the wake phrase, ", "Hey Echo, hi") == "the wake phrase, hi"
 sd.InputStream = TestInput
 sd.OutputStream = TestOutput
 Detector.listen = listen
 speaker = Speaker("M2")
 first = synth("Hello, how are you doing today? I would like to hear about the weather tomorrow morning.")
 ordinary = synth("Hello, how are you today?")
-second = synth("Hey Neura, stop voice.")
+second = synth("Hey Echo, stop voice.")
 
 module["serve"]()

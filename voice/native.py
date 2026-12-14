@@ -177,6 +177,8 @@ class PlaybackReference:
         self.lock = threading.Lock()
         self.frames = deque(maxlen=32)
         self.last_write = -1.0
+        self.written = 0
+        self.path = None
 
     def push(self, data, rate):
         # Output is queued in 20 ms chunks. Keep a bounded history for room echo.
@@ -186,7 +188,9 @@ class PlaybackReference:
             now = time.monotonic()
             if now - self.last_write > .65:
                 self.frames.clear()
+                self.path = None
             self.frames.append(samples)
+            self.written += len(samples)
             self.last_write = now
 
     def filter(self, block):
@@ -194,8 +198,25 @@ class PlaybackReference:
             if not self.frames or time.monotonic() - self.last_write > .65:
                 return block
             frames = tuple(self.frames)
+            written = self.written
         n = len(block)
         ref = np.concatenate(frames)
+        # Track the absolute playback sample across microphone blocks, even
+        # as the output history rolls over in differently sized chunks.
+        origin = written - len(ref)
+        previous = self.path
+        self.path = None
+        if previous is not None:
+            offset, delays, gains = previous
+            indices = offset - origin + delays
+            if indices.min() >= 0 and indices.max() + n <= len(ref):
+                predicted = np.stack([ref[i:i+n] for i in indices], axis=1) @ gains
+                residual = block - predicted
+                # During a pause in playback the other talker can dominate.
+                # Keep the time alignment if subtraction adds negligible energy.
+                if residual @ residual <= 1.02 * (block @ block):
+                    self.path = (offset + n, delays, gains)
+                    return residual
         power = float(block @ block)
         if len(ref) < n or power < 1e-10:
             return block
@@ -210,11 +231,31 @@ class PlaybackReference:
         score = similarity[best]
         if score < .36:
             return block
-        if score >= .68:
-            return np.zeros_like(block)
-        # With overlapping voices preserve the part not explained by playback.
-        gain = float(dots[best] / energy[best])
-        return block - gain * ref[best:best+n]
+        # A strong echo can hide a quieter talker. Fit a short direct path
+        # and sparse reflections, keeping speech unrelated to our output.
+        lo, hi = max(1, best - RATE//40), min(len(energy)-1, best + 33)
+        if lo >= hi:
+            return block - float(dots[best] / energy[best]) * ref[best:best+n]
+        taps = []
+        residual = block
+        peak = best
+        for _ in range(5):
+            # Adjacent samples model the loudspeaker's frequency response.
+            taps.extend(i for i in range(max(0, peak-1), min(len(energy), peak+2)) if i not in taps)
+            basis = np.stack([ref[i:i+n] for i in taps], axis=1)
+            weights = np.linalg.lstsq(basis, block, rcond=.01)[0]
+            residual = block - basis @ weights
+            remaining = float(residual @ residual)
+            if remaining < power * .0001:
+                self.path = (origin + best + n, np.array(taps) - best, weights)
+            if remaining < power * .001:
+                return residual
+            corr = np.correlate(ref[lo:hi+n-1], residual, mode="valid")
+            match = np.abs(corr) / np.sqrt(remaining * np.maximum(energy[lo:hi], 1e-10))
+            peak = lo + int(np.argmax(match))
+            if match[peak-lo] < .20 or peak in taps:
+                break
+        return residual
 
 
 class Detector:
@@ -222,15 +263,26 @@ class Detector:
         self.reference = PlaybackReference()
         self.vad = graph(ROOT/"vad/model.onnx")
 
-    def detect(self, blocks, on_start=None, probe=None):
+    def detect(self, blocks, on_start=None, probe=None, guard_echo=False):
         # Silero at 16 kHz takes 512 new samples and 64 samples of context.
         state = np.zeros((2,1,128),np.float32)
         history = np.zeros(64,np.float32)
         lead = deque(maxlen=12)
         recorded = []
         voiced = quiet = 0
+        energy = deque(maxlen=8)
         for block in blocks:
-            block = self.reference.filter(block)
+            raw = block
+            block = self.reference.filter(raw)
+            # Room reflections can leave intelligible speech after subtraction.
+            # Gate before Silero so its recurrent state cannot latch onto echo.
+            if guard_echo:
+                energy.append((float(raw @ raw), float(block @ block)))
+            if guard_echo and self.reference.path is None:
+                total = sum(pair[0] for pair in energy)
+                remaining = sum(pair[1] for pair in energy)
+                if remaining < .50 * total:
+                    block = np.zeros_like(block)
             chunk = np.concatenate([history,block]).reshape(1,-1)
             probability,state = self.vad.run(None,{"input":chunk,"state":state,"sr":np.array(RATE,dtype=np.int64)})
             history = block[-64:]
@@ -265,7 +317,7 @@ class Detector:
 
 
 # Whisper spells the same spoken name differently across voices.
-WAKE = re.compile(r"\bhey[\s,!.?:-]+(?:neura|nura|nora|noora|neural|new\s+ra)\b[\s,!.?:-]*", re.I)
+WAKE = re.compile(r"\bhey[\s,!.?:-]+(?:echo|neura|nura|nora|noora|neural|new\s+ra)\b[\s,!.?:-]*", re.I)
 
 
 class LiveTranscript:
@@ -298,7 +350,7 @@ class LiveTranscript:
         self.previous = ""
 
 
-def watch_for_wake(detector, recognizer, watching, interrupt, live=None):
+def watch_for_wake(detector, recognizer, watching, interrupt, live=None, natural=False):
     # Snapshot the gate when audio arrives. A reply ending during decoding
     # must never turn an old microphone echo into a fresh user request.
     frames = Queue(maxsize=1024)
@@ -320,7 +372,9 @@ def watch_for_wake(detector, recognizer, watching, interrupt, live=None):
 
     def started():
         nonlocal gated
-        gated = any(recent)
+        gated = any(recent) and not natural
+        if natural and any(recent) and watching.is_set():
+            interrupt()
 
     def probe(recorded):
         nonlocal confirmed
@@ -338,7 +392,7 @@ def watch_for_wake(detector, recognizer, watching, interrupt, live=None):
         stream = blocks()
         while True:
             try:
-                audio = detector.detect(stream, started, probe)
+                audio = detector.detect(stream, started, probe, guard_echo=natural)
             finally:
                 if live:
                     live.finish()
@@ -450,7 +504,7 @@ def serve():
                 if capture is not None: raise RuntimeError("Already listening")
                 speech_started.clear()
                 watching.set()
-                capture = microphone.submit(watch_for_wake, detector, recognizer, watching, on_start, live)
+                capture = microphone.submit(watch_for_wake, detector, recognizer, watching, on_start, live, job.get("natural") is True)
             elif job["op"]=="listen":
                 watching.clear()
                 if capture is not None:

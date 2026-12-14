@@ -35,6 +35,24 @@ test("browser consent and NeURA's own tool loop with a simulated OpenAI service"
   const result = run("run", "Inspect example.txt");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /NEURA_TOOL_OK/);
+  const weather = run("run", "Search the web for weather in Seoul");
+  assert.match(weather.stdout, /Cloudy in Seoul/);
+  assert.match(weather.stdout, /Web search completed/);
+  assert.ok(weather.stdout.includes("https://example.org/weather"), weather.stdout);
+  if (process.platform === "win32") {
+    const file = join(dir, ".neura", "config.json");
+    writeFileSync(file, JSON.stringify({...JSON.parse(config), recognizer: "whisper",
+      voice: "Supertonic M2", liveVoice: true}));
+    const voice = spawnSync(process.execPath, ["--import", mock, "--import",
+      new URL("./mock-voice.mjs", import.meta.url).href, cli], {
+      cwd: dir, encoding: "utf8", input: "/voice live\n/exit\n", timeout: 12000,
+      env: {...process.env, USERPROFILE: dir, HOME: dir, NEURA_PROVIDER: "chatgpt", NEURA_TEST_WEB: "1"}
+    });
+    assert.equal(voice.status, 0, voice.stderr);
+    assert.match(voice.stdout, /WEB SEARCH INTERRUPTED/);
+    assert.match(voice.stdout, /SPOKEN Cloudy in Seoul/);
+    assert.doesNotMatch(voice.stdout, /SPOKEN .*https:/);
+  }
   input = "/models\n99\n2\n/models\n\n/exit\n";
   const picker = run();
   assert.match(picker.stdout, /Choose a number from 1 to 2/);

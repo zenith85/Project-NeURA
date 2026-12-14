@@ -148,9 +148,9 @@ export function nativeVoice(whisper, style) {
     }
     return {
         init: () => send({ op: "init", whisper, style }),
-        watch: (interrupt) => {
+        watch: (interrupt, natural = false) => {
             onSpeech = interrupt;
-            return send({ op: "watch" });
+            return send({ op: "watch", natural });
         },
         setStyle: (style) => send({ op: "style", style }),
         cancel: () => {

@@ -2,7 +2,15 @@
 
 NEURA is a local command-line AI coding agent for working inside a project workspace. It supports Anthropic, OpenAI, and Ollama providers and can read/search/edit files, run approved shell commands, use project memory and skills, and perform optional web searches.
 
+## Live search
+
+With ChatGPT signed in, ask a current question or say “Search the web for…” in text or voice. NeURA uses ChatGPT's built-in web search without a separate key. Source links appear in the terminal. Live voice interruptions work during searches.
+
+A Brave Search key configured under `/setup` option 9 takes precedence and enables search for other providers. Use `/status` to check the active search provider.
+
 ## Floating face on Windows
+
+Ask about the weather in English by voice or text. The first recognized condition in the answer appears above the eyes for nine seconds as falling rain, moving wind, a rotating sun or a drifting cloud.
 
 An interactive `neura` session opens a small always-on-top face at the top center of the desktop. Drag it to reposition it. The eyes blink and change expression while listening, thinking and speaking. The face closes when the session ends. To disable it for the current PowerShell session, run `$env:NEURA_FACE = '0'` before starting NeURA.
 
@@ -22,7 +30,7 @@ Choose `/setup → 10 → 1 → 3` for [Whisper Large V3 Turbo](https://huggingf
 
 Whisper updates a live "You" line in the terminal while you speak. Words can change as more audio arrives. Only the final transcript after a pause can run a command or reach the agent.
 
-With Whisper and Supertonic, `/voice` listens for "Hey Neura" during replies. Say "Hey Neura" alone to stop and listen, or "Hey Neura, change to M2" in one breath. When the terminal shows Listening, speak normally. Say "change voice" for choices or "preview voices" for samples. During a preview say "Hey Neura, keep this one" to save that voice.
+With Whisper and Supertonic, `/voice` listens for "Hey Echo" during replies. Say "Hey Echo" alone to stop and listen, or "Hey Echo, change to M2" in one breath. When the terminal shows Listening, speak normally. Say "change voice" for choices or "preview voices" for samples. During a preview say "Hey Echo, keep this one" to save that voice.
 
 Robot presets use existing Supertonic models. R1 Mochi, R2 Bleep, R3 Luna, R4 Pixel and R5 Nova use F1 through F5 respectively. R6 Bolt uses M2, R7 Echo uses M4 and R8 Circuit uses M1. Each plays a short chime on first use.
 
@@ -30,8 +38,9 @@ Use `/voices` to choose a voice by number. While using a neural voice, say “ch
 
 Run `/voice` and wait for “Listening”. [Silero VAD](https://huggingface.co/onnx-community/silero-vad) waits about 0.8 seconds for a pause. Each turn records up to 29 seconds. Say “stop voice” to return to the prompt. The session also stops after two idle minutes.
 
+- `/voice natural` (experimental) is currently disabled. Normal mode pauses the microphone during replies to avoid picking up NeURA's own speech.
 - `/voice normal` pauses the microphone during replies.
-- `/voice live` keeps the microphone open. NeURA compares microphone audio with recent playback to suppress speaker echo before speech detection. Headphones help if room reflections or high volume still trigger interruptions. Only a recognized "Hey Neura" interrupts a request or playback. Recognition may take a moment. This requires Whisper with Supertonic or text-only replies. Esc interrupts a turn or exits while listening. Interruption does not undo completed actions.
+- `/voice live` keeps the microphone open. NeURA compares microphone audio with recent playback to suppress speaker echo before speech detection. Headphones help if room reflections or high volume still trigger interruptions. Say "Hey Echo" to interrupt a request or playback. "Hey Neura" still works. Saying "Echo" alone does not interrupt. Recognition may take a moment. This requires Whisper with Supertonic or text-only replies. Esc interrupts a turn or exits while listening. Interruption does not undo completed actions.
 - `/setup → 10 → 3` saves the default interruption mode.
 - `/setup → 10 → 4` selects spoken and text cues, text only, or off. Supertonic speaks one short cue after 1.5 seconds if the answer has not started.
 

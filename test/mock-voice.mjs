@@ -11,6 +11,8 @@ fs.existsSync = (path) =>
   exists(path);
 const turns = process.env.NEURA_TEST_VOICES ? ["Change voice.", "M two", "Change to M5.", "Mochi", "Preview voices", "Keep this one", "Stop voice."] : ["First request", "Quick answer", "Slow answer", "Stop voice."];
 let turn = 0;
+if (process.env.NEURA_TEST_WEB) turns.splice(0, turns.length,
+  "Search the web for the latest Node release", "What's the weather in Seoul right now?", "Stop voice.");
 cp.spawn = () => {
   const child = new EventEmitter();
   child.stdout = new PassThrough();
@@ -28,7 +30,7 @@ cp.spawn = () => {
       if (job.op === "listen") queueMicrotask(() => reply({event: "partial", text: "Stop voice."}));
       const value = job.op === "listen" ? turns[turn++] : "";
       if (job.op === "watch" && !process.env.NEURA_TEST_VOICES && turn === 1)
-        setTimeout(() => reply({ event: "speech" }), 50);
+        setTimeout(() => reply({ event: "speech" }), process.env.NEURA_TEST_WEB ? 900 : 50);
       queueMicrotask(() => reply({ value }));
       done();
     },
@@ -36,7 +38,7 @@ cp.spawn = () => {
   return child;
 };
 syncBuiltinESMExports();
-global.fetch = async (url, { signal, body }) => {
+if (!process.env.NEURA_TEST_WEB) global.fetch = async (url, { signal, body }) => {
   if (process.env.NEURA_TEST_VOICES) throw Error("Unexpected agent call");
   const system = JSON.parse(body).messages.find(m => m.role === "system");
   if (!system?.content.includes("You have an animated digital face"))
