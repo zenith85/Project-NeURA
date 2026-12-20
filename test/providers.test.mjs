@@ -21,6 +21,10 @@ test("setup and provider switches keep keys, hosts and models separate", t => {
     assert.doesNotMatch(result.stdout,/fake-claude/);
     return result.stdout;
   }
+  session("/setup\n14\n2\n0");
+  assert.equal(config().language,"ko");
+  session("/language english");
+  assert.equal(config().language,"en");
   const menu = session("/status\n/setup\n\n/provider local\n/status\n/config");
   assert.match(menu,/Claude  \[active\]/);
   assert.match(menu,/Local \(Ollama\)  \[active\]/);
@@ -36,7 +40,7 @@ test("setup and provider switches keep keys, hosts and models separate", t => {
   session("/provider local");
   assert.equal(config().model,"local-test");
   const output = session("/setup\n99\n6\n2\n1\n7\n3\n8\n2\n9\n1\nfake-search\n11\n2\n12\n2\n13\n0\n0\n/status");
-  assert.match(output,/Choose 0 to 13/);
+  assert.match(output,/Choose 0 to 14/);
   assert.doesNotMatch(output,/fake-search/);
   assert.match(output,/Maximum steps  24/);
   assert.match(output,/Shell timeout  60 seconds/);

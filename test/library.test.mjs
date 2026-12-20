@@ -3,8 +3,17 @@ import assert from "node:assert/strict";
 import {mkdtemp,mkdir,writeFile,readFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {libraryAction,saveSkill,undoSkill,draftSkill} from "../dist/library.js";
+import {libraryAction,saveSkill,undoSkill,draftSkill,showPanel} from "../dist/library.js";
 import {registerFeature,rollback} from "../dist/features.js";
+
+test("built-in skill list includes offline object recognition with setup guidance",async()=>{
+ const logs=[];
+ const original=console.log;
+ console.log=(message)=>logs.push(String(message));
+ try { await showPanel([],[],"Ready"); }
+ finally { console.log=original; }
+ assert.match(logs.join("\\n"),/Object recognition.*approved photo offline.*object-recognition\/README\.md/i);
+});
 
 test("direct voice commands",()=>{
  for(const query of ["What skill do you know?","Show the panel","Show me your skills","Open the skill list panel","Neura, show the skill list."])
@@ -36,4 +45,13 @@ test("skill validation and rollback protect manual edits",async t=>{
  await writeFile(target,"new");
  await rollback(dir,dir);
  assert.equal(await readFile(target,"utf8"),"original");
+});
+
+test("spoken panel requests use recent context",()=>{
+ for(const phrase of ["Well, show the panel.","Can you open your list of skills?","Show the panel skills.","Okay, could you please pull up your skills?"])
+   assert.equal(libraryAction(phrase)?.kind,"show",phrase);
+ assert.equal(libraryAction("Open it.","I have a skill panel.")?.kind,"show");
+ assert.equal(libraryAction("Hide it.","Here are my skills. Take a look at the panel.")?.kind,"hide");
+ for(const phrase of ["Open it.","Don't show the panel.","When I say show the panel, open it.","Show the control panel."])
+   assert.equal(libraryAction(phrase),undefined);
 });

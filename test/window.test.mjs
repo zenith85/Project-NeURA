@@ -15,3 +15,12 @@ test("empty completions are distinct from interrupted streams",async()=>{
   for(const output of [[],[{type:"reasoning"}],[{type:"message",content:[{text:" "}]}]])
     await assert.rejects(consume(new Response("data: "+JSON.stringify({type:"response.completed",response:{output}}))),EmptyReply);
 });
+
+test("terminal resize and minimize transcript",()=>{
+ assert.equal(windowAction("minimize your window"),"minimize");
+ assert.equal(windowAction("Restore your terminal window."),"restore");
+ for(const text of ["make your window occupy 25% of the screen.","Resize your CMD window to twenty-five percent.","Make your terminal take up a quarter of the screen."])
+   assert.deepEqual(windowAction(text),{percent:25});
+ for(const text of ["resize your window to 2.5%","resize your window to 110%","don't minimize your window","minimize Chrome"])
+   assert.equal(windowAction(text),undefined);
+});

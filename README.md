@@ -8,6 +8,35 @@ With ChatGPT signed in, ask a current question or say “Search the web for…�
 
 A Brave Search key configured under `/setup` option 9 takes precedence and enables search for other providers. Use `/status` to check the active search provider.
 
+## Commands in conversation
+
+Voice and text use the same controls. Try ?Move your terminal to the right and then make it occupy 25% of the screen.? For relative changes, try ?Make it a little smaller?, ?A little more?, then ?Go back to how you were?. NeURA keeps up to 12 previous terminal layouts in the current conversation. Undo applies to the same terminal window only.
+
+Give NeURA the task directly. It uses the selected model and its own tools to plan, search, edit and test. Independent reads can run together. Changes and approvals run in order. Say “try again” to resume an unfinished request. Use `/agent <task>` to review the task before it starts. The old `/codex` spelling is a compatibility alias for the same native workflow. NeURA does not launch Codex.
+
+## MCP tools
+
+Use `neura mcp`, `/mcp` or say “list MCP tools” to check discovery. Configure trusted servers in `~/.neura/mcp.json`. This example uses placeholders. Replace them and remove `disabled` for the servers you want to enable.
+
+```json
+{
+  "mcpServers": {
+    "local": {
+      "disabled": true,
+      "command": "node",
+      "args": ["D:/tools/example-server.mjs"]
+    },
+    "remote": {
+      "disabled": true,
+      "url": "https://example.com/mcp",
+      "bearerTokenEnv": "EXAMPLE_MCP_TOKEN"
+    }
+  }
+}
+```
+
+Discovery starts enabled local programs with your account permissions and connects to enabled HTTP endpoints for each model turn. Use absolute executable and script paths for local servers. Local servers default to the workspace directory. Set an absolute `cwd` to override this. HTTP servers require HTTPS except on loopback. Supply bearer tokens via environment variables. The selected model receives tool descriptions, schemas and returned text. Each MCP tool call requires keyboard approval even with automatic workspace approvals enabled. Connections close at the end of the turn. No servers are enabled by default.
+
 ## Floating face on Windows
 
 Ask about the weather in English by voice or text. The first recognized condition in the answer appears above the eyes for nine seconds as falling rain, moving wind, a rotating sun or a drifting cloud.
@@ -36,9 +65,9 @@ Robot presets use existing Supertonic models. R1 Mochi, R2 Bleep, R3 Luna, R4 Pi
 
 Use `/voices` to choose a voice by number. While using a neural voice, say “change your voice to M2” or “change voice to F3” to switch and hear a preview. The saved voice applies to future sessions. F1–F5 and M1–M5 are available after running the current installer.
 
-Run `/voice` and wait for “Listening”. [Silero VAD](https://huggingface.co/onnx-community/silero-vad) waits about 0.8 seconds for a pause. Each turn records up to 29 seconds. Say “stop voice” to return to the prompt. The session also stops after two idle minutes.
+Run `/voice` and wait for “Listening”. [Silero VAD](https://huggingface.co/onnx-community/silero-vad) waits about 0.8 seconds for a pause. Each turn records up to 29 seconds. Say “stop voice” to return to the prompt. Native Whisper stays available through silence until you stop voice mode or close NeURA.
 
-- `/voice natural` (experimental) is currently disabled. Normal mode pauses the microphone during replies to avoid picking up NeURA's own speech.
+- `/voice natural` lets you interrupt by speaking without a wake phrase. Nearby voices can trigger requests.
 - `/voice normal` pauses the microphone during replies.
 - `/voice live` keeps the microphone open. NeURA compares microphone audio with recent playback to suppress speaker echo before speech detection. Headphones help if room reflections or high volume still trigger interruptions. Say "Hey Echo" to interrupt a request or playback. "Hey Neura" still works. Saying "Echo" alone does not interrupt. Recognition may take a moment. This requires Whisper with Supertonic or text-only replies. Esc interrupts a turn or exits while listening. Interruption does not undo completed actions.
 - `/setup → 10 → 3` saves the default interruption mode.
@@ -176,6 +205,24 @@ If an API request fails, run `neura doctor`, check the provider/model configurat
 
 NEURA can execute shell commands and modify files. Normal operations ask for confirmation. Avoid `--yes` for untrusted prompts or repositories. Keep API keys private and review changes before committing them.
 
+### Personal notes and screen questions
+
+Use voice or text. The desktop shortcut uses `--desktop` to show a live setup tree, check the local Ollama server, start it if needed, preload Qwen 2.5 7B and enter natural voice mode. The model can unload after two idle minutes and reload on demand. If startup fails, NeURA continues without preloading. Use `/status` for the full configuration tree.
+
+- Say “Remember that I prefer short answers” or type `/remember I prefer short answers`.
+- Say “What do you remember about me?” or type `/memories`.
+- Say “Forget memory one” or type `/forget 1`. Check the list again after deleting, since numbers shift.
+
+NeURA stores up to 40 personal notes in plain text in `personal-notes.json` under the absolute `memoryDir` configured in `~/.neura/config.json` (defaults to `~/.neura`). When memory is enabled, ordinary chat requests include those notes with the selected provider. Avoid saving secrets. Removing a note does not erase previous responses. Disable memory in `/setup` to pause recall.
+
+On Windows with ChatGPT, say “Look at my screen and explain this error” or type `/screen What should I click?`. Each request sends one image of the entire primary display to ChatGPT. Hide private windows first. Nearby voices can trigger requests in natural mode. Screen questions run separately from chat history with tools disabled. NeURA keeps no screenshot file. Ask again to capture a fresh view.
+
+### Automatic local summaries
+
+After eight ordinary exchanges, NeURA asks the local Ollama service at `127.0.0.1:11434` to summarize four older exchanges with `qwen2.5:7b`. The latest four or more stay intact. It keeps earlier user requests verbatim alongside the rolling summary. Image batches and oversized inputs stay uncompressed. Saved notes, system instructions, and raw tool results are excluded from the summarizer input.
+
+The original history stays in session memory for rewind. The shorter view is used for subsequent model requests, including requests to ChatGPT. Only summarization runs locally. If Ollama is unavailable, NeURA continues with its existing context. Set `NEURA_LOCAL_SUMMARY=0` before launch to disable this feature. Summaries can contain mistakes and do not change permission settings.
+
 ### Windows terminal controls
 
 Say or type "Move your CMD window to the left", "Snap the terminal right", "Center this window", or "Maximize the terminal". NeURA handles these locally. Keep the NeURA tab selected and allow application titles. Moving a Windows Terminal window moves all its tabs together. Left and right use half the current monitor's work area.
@@ -195,6 +242,18 @@ After validation, NeURA saves the previous source and compiled files under ~/.ne
 In an interactive Windows session, say "What skills do you know?" or "Show the panel". The draggable Skill List opens on the right. Say "Hide the panel" or use the close button to dismiss it. /skills also refreshes the list. Other terminals receive a text listing.
 
 - "Learn how to write meeting summaries" asks ChatGPT for reusable Markdown instructions. NeURA checks the format, saves the skill under ~/.neura/skills, and reloads it immediately. The panel shows the new entry. This does not install software or grant permissions. "Undo the last skill" archives the most recent unmodified learned file after confirmation.
-- "Add a feature to count words in my notes" requests a TypeScript change to the NeURA source checkout. ChatGPT can use web search. Review the displayed changes and press Y to permit a local build, test run and installation if checks pass. Proposed code runs with your account permissions. Existing tests cannot guarantee the new behavior. Restart after installation. "Roll back the last feature" restores backed-up files after confirmation if they are unchanged since installation.
+- "Add a feature to count words in my notes" asks NeURA to develop the capability in a temporary copy of NeURA. You can describe the desired behavior in your own words. The installer supports changes to existing TypeScript files in src and Python files in voice. Review the proposal and press Y to permit a local build, test run and installation if checks pass. Proposed code runs with your account permissions. Existing tests cannot guarantee the new behavior. Restart after installation. "Roll back the last feature" restores backed-up files after confirmation if they are unchanged since installation.
 
-Learning and development use ChatGPT. They send the request and potentially relevant source or diagnostics to the service. Auto-approval applies to saving instructions. Code features and rollback require keyboard confirmation.
+Skill drafting uses ChatGPT. Feature development and repair use NeURA?s configured model. They send the request and potentially relevant source or diagnostics to the service. Auto-approval applies to saving instructions. Code features and rollback require keyboard confirmation.
+
+### Windows folders
+
+Say "Create a folder named test on my desktop", then "Open it" and "Close it". NeURA uses Windows known folders and checks Explorer views. Closing a view leaves the folder on disk. Ambiguous or shared windows may require manual selection.
+
+### Offline Translation Mode
+
+Install native voice first, then run `npm run translation:install` once from the checkout with internet access. This installs two [Argos models](https://github.com/argosopentech/argospm-index) and CTranslate2 under %LOCALAPPDATA%\NeURA\translation. Restart NeURA. In Whisper voice mode say “start translation mode”, then “English and Korean” in either order. Speak one sentence at a time. The left panel shows the last 12 translations. Supertonic reads them aloud when selected. Say “stop translation mode” or “cancel” to return to chat. Closing the panel alone hides it until the next translation.
+
+Only English and Korean are supported. Translation uses local neural models. While active, ordinary utterances bypass chat, command execution and conversation history. Language detection can be inaccurate on short or mixed-language phrases.
+
+Staged development and chat each use the Maximum agent steps setting in /setup. Each model response consumes one step even when it contains several tool calls. Failed staged development stops the turn before further workspace actions. No draft is retained after failure.

@@ -4,11 +4,20 @@ import { join } from "node:path";
 import { mkdir, readFile, readdir, writeFile, rename } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { respond } from "./chatgpt.js";
-export function libraryAction(raw) {
+export function libraryAction(raw, previousReply = "") {
     const text = raw.trim().replace(/[.!?]+$/, "").replace(/^(?:neura[ ,]+)?(?:(?:can|could|would) you )?(?:please )?/i, "").replace(/,? please$/i, "");
-    if (/^(?:hide|close|dismiss)(?: the| my| your)? (?:skills?(?: list)?(?: panel| window)?|panel)$/i.test(text))
-        return { kind: "hide" };
-    if (/^(?:(?:open|show|display|bring up|list)(?: me)?(?: all)?(?: the| my| your)? (?:skills?(?: list)?(?: panel| window)?|panel)|(?:what|which) skills? (?:do you (?:know|have)|have you learned|are available)|what can you do|skills? list(?: panel)?)$/i.test(text))
+    const request = text.replace(/^(?:(?:well|okay|ok|so|now|hey|neura|please|just|go ahead and|(?:can|could|would|will) you|i want you to)[ ,]+)+/i, "")
+        .replace(/,? please$/i, "").replace(/\s+/g, " ");
+    const command = request.match(/^(hide|close|dismiss|open|show|display|bring up|pull up|turn on|list)(?: me)?(?: all)?(?: the| my| your)? (.+)$/i);
+    if (command) {
+        const target = command[2];
+        const explicit = /^(?:skills?(?: list)?(?: panel| window)?|panel(?: (?:of )?skills?)?|list of (?:your )?skills?|tools? (?:list|panel))$/i.test(target);
+        const followUp = /^(?:it|that|that panel)$/i.test(target) &&
+            /\b(?:skills? (?:list|panel|library)|list of skills|the panel|my skills)\b/i.test(previousReply);
+        if (explicit || followUp)
+            return /^(hide|close|dismiss)$/i.test(command[1]) ? { kind: "hide" } : { kind: "show" };
+    }
+    if (/^(?:(?:what|which) skills? (?:do you (?:know|have)|have you learned|are available)|what can you do|skills? list(?: panel)?)$/i.test(request))
         return { kind: "show" };
     if (/^(?:undo|roll back|remove) (?:the |your )?last (?:learned )?skill$/i.test(text))
         return { kind: "undo" };
@@ -23,15 +32,20 @@ export function libraryAction(raw) {
 }
 const builtins = [
     ["Skill library", "Show, learn and undo skills"],
-    ["Terminal layout", "Move, center or maximize this window"],
+    ["Terminal layout", "Move, resize, minimize, restore or maximize"],
     ["Chat and coding", "Answer questions and work with code"],
     ["Voice controls", "Preview and change voices"],
+    ["Camera", "Take one photo and save it in Pictures/NeURA"],
+    ["Object recognition", "Detect common objects in an approved photo offline; requires one-time setup from object-recognition/README.md"],
+    ["Translation Mode", "Say start translation mode in Whisper voice for offline English and Korean"],
+    ["Coding agent", "Review a workspace task with /agent or /codex"],
     ["Workspace tools", "Search, read and edit files, run commands"],
     ["Web search", "Look up current information with a configured provider"],
     ["Self repair", "Diagnose and test fixes with ChatGPT"],
     ["Feature development", "Build and test new features with ChatGPT"]
 ].map(([name, description]) => ({ name, description, group: "BUILT IN" }));
 let panel;
+let translating = false;
 export function hidePanel() {
     const child = panel;
     panel = undefined;
@@ -47,8 +61,17 @@ export async function showPanel(skills, features, status, open = true) {
     ];
     if (open)
         console.log("Skill List\n" + items.map(i => "  " + i.name + "  " + i.description).join("\n"));
+    return renderPanel(items, status, false);
+}
+export function showTranslation(items, status) {
+    return renderPanel(items.map(item => ({ ...item, group: "" })), status, true);
+}
+async function renderPanel(items, status, translation) {
     if (process.platform !== "win32" || !process.stdin.isTTY)
         return false;
+    if (translating !== translation)
+        hidePanel();
+    translating = translation;
     if (!panel) {
         const script = fileURLToPath(new URL("../voice/skills.ps1", import.meta.url));
         const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File", script, "-OwnerPid", String(process.pid)], { windowsHide: true });
@@ -72,7 +95,7 @@ export async function showPanel(skills, features, status, open = true) {
         const timer = setTimeout(closed, 5000);
         child.once("close", closed);
         child.stdout.once("data", ready);
-        child.stdin.write(JSON.stringify({ items, status }) + "\n");
+        child.stdin.write(JSON.stringify({ items, status, translation }) + "\n");
     });
 }
 export async function draftSkill(topic, model, signal, ask = respond) {

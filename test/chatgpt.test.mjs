@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,8 @@ test("browser consent and NeURA's own tool loop with a simulated OpenAI service"
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cli = fileURLToPath(new URL("../dist/index.js", import.meta.url));
   const mock = new URL("./mock-openai.mjs", import.meta.url).href;
+  const destination=mkdtempSync(join(process.cwd(),".neura navigation-"));
+  t.after(()=>rmSync(destination,{recursive:true,force:true}));
   let input = "";
   const run = (...args) =>
     spawnSync(process.execPath, ["--import", mock, cli, ...args], {
@@ -21,6 +23,7 @@ test("browser consent and NeURA's own tool loop with a simulated OpenAI service"
       input,
       env: {
         ...process.env,
+        NEURA_TEST_FOLDER:destination,
         USERPROFILE: dir,
         HOME: dir,
         NEURA_PROVIDER: "chatgpt",
@@ -29,19 +32,88 @@ test("browser consent and NeURA's own tool loop with a simulated OpenAI service"
   writeFileSync(join(dir, "example.txt"), "LOCAL_TOOL_RESULT");
   const login = run("login");
   assert.equal(login.status, 0, login.stderr);
+  for(const suffix of [""," stuck"]){
+    const check=run("run","Check the promise fixture"+suffix);
+    assert.match(check.stdout,suffix?/didn.t run a tool/:/ACTION_VERIFIED/,check.stdout+check.stderr);
+    assert.doesNotMatch(check.stdout,/look for the fixture/);
+  }
+  const retry=run("run","inline call trial");
+  assert.match(retry.stdout,/RECOVERY_VERIFIED/,retry.stdout+retry.stderr);
+  assert.doesNotMatch(retry.stdout,/LEAK_SENTINEL/);
   const config = readFileSync(join(dir, ".neura", "config.json"), "utf8");
   assert.equal(JSON.parse(config).provider, "chatgpt");
   assert.ok(!config.includes("fake-token"));
+  input="n\n";
+  if(process.platform==="win32" && !process.env.NEURA_REPAIR_TEST){
+    mkdirSync(join(dir,"Desktop"),{recursive:true});
+    const desktop=run("run","workspace navigation trial resolve desktop");
+    assert.match(desktop.stdout,/Work in [A-Za-z]:.*for this session/,desktop.stdout+desktop.stderr);
+    assert.match(desktop.stdout,/Cancelled/);
+  }
+  const deniedNav=run("run","workspace navigation trial");
+  assert.match(deniedNav.stdout,/Cancelled/);
+  input="";
+  const nav=run("run","workspace navigation trial","--yes");
+  assert.match(nav.stdout,/WORKSPACE_OK/,nav.stdout+nav.stderr);
+  assert.equal(readFileSync(join(destination,"nested","check.txt"),"utf8"),"folder verified");
+  input="Speak Korean\nActually go back to the other one\n/exit\n";
+  const switched=run();
+  assert.match(switched.stdout,/CONTEXT_SWITCH_OK/,switched.stderr+switched.stdout);
+  assert.equal(JSON.parse(readFileSync(join(dir,".neura","config.json"),"utf8")).language,"en");
+  input="";
+  assert.match(run("Remember that I like violet notebooks.").stdout, /Saved as memory/);
+  assert.match(run("/memories").stdout, /violet notebooks/);
+  assert.match(run("check saved preference").stdout, /FOUND_NOTE/);
+  if (process.platform === "win32") {
+    const screen = run("What's on my screen?");
+    assert.match(screen.stdout, /SCREEN_OK/, screen.stderr + screen.stdout);
+  }
+  assert.match(run("Forget memory one.").stdout, /Memory removed/);
+  assert.match(run("check saved preference").stdout, /NO_NOTE/);
   const result = run("run", "Inspect example.txt");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /NEURA_TOOL_OK/);
+  const routine=run("run","For test notes, make that a routine you remember","--yes");
+  assert.match(routine.stdout,/LEARNED_ROUTINE/,routine.stdout+routine.stderr);
+  input="y\n";
+  run("run","undo last skill");
+  input="";
   const learned=run("run","Learn how to write test notes","--yes");
   assert.match(learned.stdout,/I learned Test notes/,learned.stderr+learned.stdout);
   assert.match(run("run","What skills do you know?").stdout,/Test notes  Organize test notes/);
   assert.match(run("run","Hide the panel").stdout,/Skill List hidden/);
+  const fallback=run("run","show my toolbox without a final response");
+  assert.equal(fallback.status,0,fallback.stderr);
+  assert.equal((fallback.stdout.match(/^Skill List$/gm)??[]).length,1,fallback.stdout);
+  assert.match(fallback.stdout,/Skills printed in terminal/);
+  assert.equal((fallback.stderr.match(/Retrying once/g)??[]).length,0);
+  const controls=run("run","bring my toolbox back and give the terminal a quarter of the display");
+  assert.match(controls.stdout,/CONTROL_RESULTS_VERIFIED/,controls.stderr+controls.stdout);
+  input="n\n";
+  const declined=run("run","/agent check tests","--yes");
+  input="";
+  assert.match(declined.stdout,/Let NeURA work/);
+  assert.doesNotMatch(declined.stdout,/Skill List|Codex is working/);
+  input="y\n";
+  const accepted=run("run","/agent check tests");
+  assert.match(accepted.stdout,/NEURA_TOOL_OK/,accepted.stderr+accepted.stdout);
+  writeFileSync(join(dir,"large.txt"),Array.from({length:1000},(_,i)=>"line "+(i+1)).join("\n"));
+  const workspace=run("run","native workspace trial","--yes");
+  assert.match(workspace.stdout,/WORKSPACE_VERIFIED/,workspace.stderr+workspace.stdout);
+  assert.equal(readFileSync(join(dir,"large.txt"),"utf8").split("\n")[219],"UPDATED");
+  const mcpFile=join(dir,".neura","mcp.json");
+  writeFileSync(mcpFile,JSON.stringify({mcpServers:{local:{command:process.execPath,args:[fileURLToPath(new URL("./mock-mcp.mjs",import.meta.url)),"--fixture-stdio"]}}}));
+  const mcp=run("run","native MCP trial");
+  assert.match(mcp.stdout,/MCP_VERIFIED/,mcp.stdout+mcp.stderr);
+  rmSync(mcpFile);
+  input="";
+  const recovered = run("run","recover empty response");
+  assert.match(recovered.stdout,/Recovered reply/);
+  assert.doesNotMatch(recovered.stderr,/Retrying once/);
+  assert.match(run("run","silent recovery check").stdout,/TEXT_RECOVERED/);
   const empty = run("run","empty retry test");
-  assert.equal((empty.stderr.match(/Retrying once/g) ?? []).length,1);
-  assert.match(empty.stderr, /ChatGPT returned no text or tool calls/g);
+  assert.doesNotMatch(empty.stderr,/Retrying once|ChatGPT returned/);
+  assert.match(empty.stderr,/finish that reply/);
   const weather = run("run", "Search the web for weather in Seoul");
   assert.match(weather.stdout, /Cloudy in Seoul/);
   assert.match(weather.stdout, /Web search completed/);
@@ -56,6 +128,14 @@ test("browser consent and NeURA's own tool loop with a simulated OpenAI service"
       env: {...process.env, USERPROFILE: dir, HOME: dir, NEURA_PROVIDER: "chatgpt", NEURA_TEST_WEB: "1"}
     });
     assert.equal(voice.status, 0, voice.stderr);
+    const handoff = spawnSync(process.execPath, ["--import", mock, "--import",
+      new URL("./mock-voice.mjs", import.meta.url).href, cli], {
+      cwd: dir, encoding: "utf8", input: "/voice normal\nn\n/exit\n", timeout: 12000,
+      env: {...process.env, USERPROFILE:dir, HOME:dir, NEURA_PROVIDER:"chatgpt", NEURA_TEST_CODEX:"1"}
+    });
+    assert.match(handoff.stdout,/Let NeURA work .*Fix the empty retry test/,handoff.stdout+handoff.stderr);
+    assert.equal((handoff.stderr.match(/Retrying once/g)??[]).length,0,handoff.stdout+handoff.stderr);
+    assert.doesNotMatch(handoff.stdout,/Codex is working|NEURA_TOOL_OK/);
     assert.match(voice.stdout, /WEB SEARCH INTERRUPTED/);
     assert.match(voice.stdout, /SPOKEN Cloudy in Seoul/);
     assert.doesNotMatch(voice.stdout, /SPOKEN .*https:/);
@@ -77,4 +157,44 @@ test("interrupted streams never dispatch partial tool calls", async () => {
     consume(new Response('data: {"type":"response.output_item.added"}\n')),
     /ended early/,
   );
+});
+
+test("finalized text survives a completion without message items",async()=>{
+ const events=[{type:"response.output_text.done",text:"Hello"},{type:"response.completed",response:{output:[]}}];
+ const reply=await consume(new Response(events.map(e=>"data: "+JSON.stringify(e)+"\n").join("")));
+ assert.equal(reply.content,"Hello");
+});
+
+function events(...list){
+  return new Response(list.map(event=>"data: "+JSON.stringify(event)+"\n\n").join(""));
+}
+const call={type:"function_call",call_id:"one",name:"edit_file",arguments:'{"path":"sample.js"}'};
+const done=item=>({type:"response.output_item.done",item});
+const complete=(...output)=>({type:"response.completed",response:{output}});
+const progress={type:"message",phase:"commentary",content:[{text:"I will check."}]};
+
+test("live gateway format preserves completed calls even with empty final output",async()=>{
+  const seen=[];
+  const reply=await consume(events(done(progress),done(call),done({...call,call_id:"two",name:"read_file"}),complete()),delta=>seen.push(delta));
+  assert.deepEqual(reply.tool_calls.map(c=>c.id),["one","two"]);
+  assert.deepEqual(reply.tool_calls[0].function.arguments,{path:"sample.js"});
+  assert.deepEqual(seen,[]);
+  assert.equal(reply.content,"");
+});
+
+test("calls mirrored in completion execute once and conflicting or interrupted calls fail closed",async()=>{
+  const reply=await consume(events(done(call),complete(call)));
+  assert.equal(reply.tool_calls.length,1);
+  await assert.rejects(consume(events(done(call),complete({...call,name:"shell"}))),/Conflicting/);
+  await assert.rejects(consume(events(done(call))),/ended early/);
+  await assert.rejects(consume(events(done(call),{type:"response.incomplete"})),/finish/);
+});
+
+test("only final text reaches display and speech, never commentary",async()=>{
+  const seen=[];
+  const reply=await consume(events({type:"response.output_text.delta",delta:"I will check."},done(progress),
+    done({type:"message",phase:"final_answer",content:[{text:"Verified."}]}),complete()),delta=>seen.push(delta));
+  assert.deepEqual(seen,["Verified."]);
+  assert.equal(reply.content,"Verified.");
+  await assert.rejects(consume(events(done(progress),complete())),/finish/);
 });

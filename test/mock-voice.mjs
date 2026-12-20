@@ -13,6 +13,8 @@ const turns = process.env.NEURA_TEST_VOICES ? ["Change voice.", "M two", "Change
 let turn = 0;
 if (process.env.NEURA_TEST_WEB) turns.splice(0, turns.length,
   "Search the web for the latest Node release", "What's the weather in Seoul right now?", "Stop voice.");
+if (process.env.NEURA_TEST_CODEX) turns.splice(0,turns.length,"Fix the empty retry test","Use Codex for that.","Stop voice.");
+if (process.env.NEURA_TEST_DESKTOP) turns.splice(0, turns.length,"Stop voice.");
 cp.spawn = () => {
   const child = new EventEmitter();
   child.stdout = new PassThrough();
@@ -38,7 +40,7 @@ cp.spawn = () => {
   return child;
 };
 syncBuiltinESMExports();
-if (!process.env.NEURA_TEST_WEB) global.fetch = async (url, { signal, body }) => {
+if (!process.env.NEURA_TEST_CODEX && !process.env.NEURA_TEST_WEB && !process.env.NEURA_TEST_DESKTOP) global.fetch = async (url, { signal, body }) => {
   if (process.env.NEURA_TEST_VOICES) throw Error("Unexpected agent call");
   const system = JSON.parse(body).messages.find(m => m.role === "system");
   if (!system?.content.includes("You have an animated digital face"))

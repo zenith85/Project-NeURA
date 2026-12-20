@@ -69,7 +69,7 @@ export function voiceAction(prompt: string, choosing: boolean) {
   return "chat";
 }
 
-export function nativeVoice(whisper: boolean, style?: string) {
+export function nativeVoice(whisper: boolean, style?: string, language:()=>"en"|"ko"=()=>"en", meter?:(source:string,level:number)=>void) {
   if (!nativeInstalled())
     throw Error(
       "Install offline voice with powershell -File voice/install-native.ps1",
@@ -116,6 +116,7 @@ export function nativeVoice(whisper: boolean, style?: string) {
   lines.on("line", (line) => {
     try {
       const reply = JSON.parse(line);
+      if(reply.event==="meter"){meter?.(reply.channel,reply.level);return;}
       if (reply.event === "playback") {
         face(expression(speakingText));
         return;
@@ -146,6 +147,8 @@ export function nativeVoice(whisper: boolean, style?: string) {
     });
   }
   return {
+    prepareTranslation: () => send({op:"translation"}),
+    translate: async (text:string) => JSON.parse(await send({op:"translate",text})) as ["en"|"ko",string],
     init: () => send({ op: "init", whisper, style }),
     watch: (interrupt: () => void, natural = false) => {
       onSpeech = interrupt;
@@ -163,11 +166,17 @@ export function nativeVoice(whisper: boolean, style?: string) {
         onPartial = undefined;
       }
     },
-    speak: async (text: string) => {
+    speak: async (text: string, target?: 'en'|'ko') => {
       speakingText = text;
       try {
-        return await send({ op: "speak", text });
+        const lang=target ?? language();
+        const clean=text.replace(/[\u0600-\u06ff]+/g,"").trim();
+        const speech=lang==="en" ? clean.replace(/[가-힣]+/g,"").trim()
+          : /[가-힣]/.test(clean) ? clean : "터미널에서 내용을 확인해 주세요.";
+        if(!speech) return "";
+        return await send({op:"speak",text:speech,language:lang});
       } finally {
+        meter?.("end",0);
         speakingText = "";
         face("thinking");
       }
@@ -177,12 +186,18 @@ export function nativeVoice(whisper: boolean, style?: string) {
 }
 
 export function spokenText(text: string) {
-  return text
-    .replace(/```[\s\S]*?```/g, "code omitted")
+  const brief=text
+    .replace(/```[\s\S]*?(?:```|$)/g, "code omitted")
+    .replace(/\{\s*"(?:action|tool|command|args)"\s*:[\s\S]*$/i,"")
+    .replace(/^.*(?:\b[a-z]:[\\/]|\\\\[^\\\s]+\\|@(?:desktop|documents|home)\/).*$/gim,"")
+    .replace(/^\s*(?:PS>|powershell(?:\.exe)?\s|\$\w+\s*=|(?:Get|Set|Test|New|Remove)-\w+\s).*$/gim,"")
+    .replace(/`[^`\n]*\.[a-z0-9]{1,8}`/gi,"file")
+    .replace(/\b[\w.-]+\.(?:tsx?|jsx?|mjs|py|ps1|cmd|exe|dll|json|txt|md|csv|pdf|docx?|xlsx?|png|jpe?g|zip)\b/gi,"file")
     .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, "$1")
     .replace(/https?:\/\/\S+/g, "link")
     .replace(/^[#>*-]+\s+/gm, "")
     .replace(/[`*_]/g, "")
     .trim()
     .slice(0, 4000);
+  return brief || "Details are in the terminal.";
 }

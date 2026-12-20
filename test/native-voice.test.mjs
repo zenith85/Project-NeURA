@@ -162,3 +162,9 @@ test("echo filter suppresses playback and retains a second voice for wake detect
     {encoding: "utf8", timeout: 30000});
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
+
+test("speech skips commands, extensions and paths",async()=>{
+  const {spokenText}=await import("../dist/nativeVoice.js");
+  assert.equal(spokenText('Checking.{"action":"powershell","args":{"command":"Get-ChildItem"}}'),"Checking.");
+  assert.doesNotMatch(spokenText("Found it.\nC:\\Users\\test\\file.json\nGet-ChildItem .\nfile.txt"),/Users|ChildItem|json|txt/);
+});

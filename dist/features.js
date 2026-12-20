@@ -38,7 +38,7 @@ export async function rollback(base = backups, project = root) {
     const { dir, data } = last;
     const changes = [];
     for (const f of data.files) {
-        if (!/^(src\/[\w.-]+\.ts|dist\/[\w.-]+\.js)$/.test(f.path))
+        if (!/^(src\/[\w.-]+\.ts|dist\/[\w.-]+\.js|voice\/\w+\.py)$/.test(f.path))
             throw Error("Invalid backup path.");
         const path = join(project, f.path);
         const current = await readFile(path, "utf8"), old = await readFile(join(dir, f.path), "utf8");

@@ -44,3 +44,32 @@ test("repair installs only a tested proposal and backs up both files",{skip:!!pr
     }
   }
 });
+
+test("self repair routes directly and retries compiler failures",{skip:!!process.env.NEURA_REPAIR_TEST},async t=>{
+  assert.equal(repairRequest("Improve yourself"),"");
+  assert.equal(repairRequest("Please fix yourself, audio cuts out"),"audio cuts out");
+  assert.equal(repairRequest("Don't improve yourself"),undefined);
+  const root=await mkdtemp(resolve(".repair-test-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  for(const d of ["src","dist","test"]) await mkdir(join(root,d));
+  const put=(path,data)=>writeFile(join(root,path),data);
+  await put("package.json",'{"type":"module"}');
+  await put("tsconfig.json",'{"compilerOptions":{"types":[],"target":"ES2022","outDir":"dist","rootDir":"src"},"include":["src"]}');
+  await put("src/index.ts","export const x=1;");
+  await put("dist/index.js","export const x=1;");
+  await put("test/example.test.mjs",'import {x} from "../dist/index.js"; if(x!==2) throw Error("unexpected value");');
+  let calls=0,approvals=0;
+  const coder=async(prompt,signal,dir)=>{
+    assert.notEqual(dir,root);
+    if(calls++) assert.match(prompt,/TS\d+/);
+    await writeFile(join(dir,"src/index.ts"),calls===1?"export const x=;":"export const x=2;");
+    return "updated x";
+  };
+  const approve=async()=>{
+    approvals++;
+    assert.equal(await readFile(join(root,"src/index.ts"),"utf8"),"export const x=1;");
+  };
+  const result=await repair("fix yourself",{coder,approve,report:async()=>{}},undefined,root,join(root,"backup"));
+  assert.match(result,/Build and tests passed/);
+  assert.equal(approvals,2);
+});

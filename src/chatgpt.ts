@@ -239,7 +239,7 @@ export async function login() {
 }
 
 let cache: Session | undefined;
-async function request(endpoint: string, body?: object, signal?: AbortSignal) {
+export async function request(endpoint: string, body?: object, signal?: AbortSignal) {
   let session = cache ?? (await saved());
   if (!session) throw Error("Run neura login to continue with ChatGPT.");
   if (session.expires < Date.now() + 60000)
@@ -321,7 +321,7 @@ export function inputs(messages: Message[]) {
 }
 
 export class EmptyReply extends Error {
-  constructor() { super("ChatGPT returned no text or tool calls."); }
+  constructor() { super("I couldn’t finish that reply."); }
 }
 
 export async function respond(
@@ -337,8 +337,11 @@ export async function respond(
   catch (error) {
     if (!(error instanceof EmptyReply)) throw error;
     signal?.throwIfAborted();
-    console.warn("ChatGPT returned no text or tool calls. Retrying once...");
-    return attempt();
+    const retry = {...body, input:[
+      {role:"developer", content:"The last response was empty. Give a visible answer or call an available tool. If blocked, briefly explain why. Do not repeat completed actions."},
+      ...body.input
+    ]};
+    return consume(await request("/responses",retry,signal),onDelta);
   }
 }
 export async function consume(
@@ -347,6 +350,12 @@ export async function consume(
 ): Promise<ChatResponse> {
   let buffer = "",
     content = "";
+  // Some gateways send finalized items only in the SSE stream, then output: [].
+  // Commit them only after response.completed, never on an interrupted stream.
+  type Item={type:string;phase?:string;status?:string;call_id?:string;name?:string;arguments?:string;
+    content?:Array<{text?:string;refusal?:string;annotations?:Array<{type:string;url?:string}>}>};
+  const finalized:Item[]=[];
+  let finishedText = "";
   let searched = false;
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
   try {
@@ -361,48 +370,50 @@ export async function consume(
         if (!raw || raw === "[DONE]") continue;
         const event = JSON.parse(raw);
         if (event.type === "response.web_search_call.completed") searched = true;
+        if(event.type==="response.output_item.done" && event.item) finalized.push(event.item);
+        if (event.type === "response.output_text.done" && typeof event.text === "string") finishedText += event.text;
         if (event.type === "response.output_text.delta") {
           content += event.delta;
-          onDelta?.(event.delta, content);
+
         }
         if (
           ["error", "response.failed", "response.incomplete"].includes(
             event.type,
           )
         )
-          throw Error("ChatGPT response failed or incomplete.");
+          throw Error("I couldn’t finish that reply.");
         if (event.type === "response.completed") {
           const r = event.response;
           const sources = new Set<string>();
           const calls: NonNullable<ChatResponse["tool_calls"]> = [];
-          for (const item of r.output) {
-            if (item.type === "web_search_call" && item.status === "completed") searched = true;
-            if (item.type === "message") {
-              for (const part of item.content) {
-                for (const note of part.annotations ?? []) {
-                  if (note.type !== "url_citation" || typeof note.url !== "string") continue;
-                  if (/^https?:\/\/[^\s\x00-\x1f]+$/i.test(note.url)) sources.add(note.url);
-                }
-              }
+          if(r.status && r.status!=="completed") throw Error("Response did not complete.");
+          const items:Item[]=[...finalized,...(r.output??[])];
+          const ids=new Map<string,Item>();
+          let finalText="",plainText="",commentary=false;
+          for(const item of items){
+            if(item.type==="web_search_call" && item.status==="completed") searched=true;
+            if(item.type==="function_call"){
+              if(!item.call_id || !item.name || !item.arguments || (item.status && item.status!=="completed"))
+                throw Error("Incomplete tool call. No actions dispatched.");
+              const previous=ids.get(item.call_id);
+              if(previous && (previous.name!==item.name || previous.arguments!==item.arguments))
+                throw Error("Conflicting tool calls. No actions dispatched.");
+              if(previous) continue;
+              ids.set(item.call_id,item);
+              calls.push({id:item.call_id,function:{name:item.name,arguments:JSON.parse(item.arguments)}});
             }
-            if (item.type === "function_call")
-              calls.push({
-                id: item.call_id,
-                function: {
-                  name: item.name,
-                  arguments: JSON.parse(item.arguments),
-                },
-              });
-            if (item.type === "message" && !content) {
-              content = item.content
-                .map(
-                  (part: { text?: string; refusal?: string }) =>
-                    part.text ?? part.refusal ?? "",
-                )
-                .join("");
-              if (content) onDelta?.(content, content);
+            if(item.type!=="message") continue;
+            if(item.phase==="commentary"){commentary=true;continue;}
+            const text=(item.content??[]).map(part=>part.text??part.refusal??"").join("");
+            if(item.phase==="final_answer") finalText=text || finalText;
+            else plainText=text || plainText;
+            for(const part of item.content??[]) for(const note of part.annotations??[]){
+              if(note.type==="url_citation" && note.url && /^https?:\/\/[^\s\x00-\x1f]+$/i.test(note.url)) sources.add(note.url);
             }
           }
+          // Never pass a progress update to speech or combine it with the final answer.
+          content=calls.length ? "" : finalText || plainText || (commentary ? "" : finishedText || content);
+          if(content) onDelta?.(content,content);
           if (!content.trim() && !calls.length) throw new EmptyReply();
           return {
             content,
@@ -414,7 +425,7 @@ export async function consume(
           };
         }
       }
-      if (done) throw Error("ChatGPT stream ended early.");
+      if (done) throw Error("My reply ended early.");
     }
   } finally {
     await reader.cancel().catch(() => {});

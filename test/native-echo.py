@@ -4,6 +4,8 @@ import runpy
 import numpy as np
 
 native = runpy.run_path(str(Path(__file__).parents[1] / "voice/native.py"))
+# Supertonic samples random latent noise. Keep the test utterances reproducible.
+np.random.seed(42)
 speaker = native["Speaker"]("F5")
 output, rate = speaker.render("Here are the voices that you can choose from today.", "en")
 speaker.set_style("M2")

@@ -9,12 +9,14 @@
   "files": [
     "dist",
     "README.md",
-    "voice"
+    "voice",
+    "object-recognition"
   ],
   "scripts": {
     "build": "tsc",
     "start": "node ./dist/index.js",
     "dev": "tsx ./src/index.ts",
+    "translation:install": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File voice/install-translation.ps1",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
@@ -27,6 +29,8 @@
   },
   "dependencies": {
     "@mediapipe/tasks-audio": "^1.4.0",
+    "@mediapipe/tasks-vision": "^1.4.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "jose": "^6.3.1"
   }
 }

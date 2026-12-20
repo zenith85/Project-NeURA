@@ -6,6 +6,7 @@ import pathlib
 import re
 import sys
 import time
+from itertools import count
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import uuid
@@ -106,8 +107,13 @@ class Whisper:
         hidden = self.encoder.run(None, {"input_features":features(samples)})[0]
         def logits(ids):
             return self.decoder.run(["logits"],{"input_ids":np.array([ids],np.int64),"encoder_hidden_states":hidden})[0][0,-1]
-        first = logits([50258])
-        lang, code = max(self.config["lang_to_id"].items(),key=lambda t:first[t[1]])
+        first = logits([50258]).astype(np.float32)
+        # Whisper's no-speech token immediately precedes no-timestamps.
+        no_speech = self.config["no_timestamps_token_id"] - 1
+        weights = np.exp(first - first.max())
+        if weights[no_speech] / weights.sum() > 0.60:
+            return "", "en"
+        lang, code = max(((k,self.config["lang_to_id"][k]) for k in ("<|en|>","<|ko|>")),key=lambda t:first[t[1]])
         ids = [50258,code,50360,50364]
         for n in range(min(224, int(len(samples)/RATE*10)+16)):
             scores = logits(ids)
@@ -272,6 +278,7 @@ class Detector:
         voiced = quiet = 0
         energy = deque(maxlen=8)
         for block in blocks:
+            if hasattr(self,"meter"): self.meter("mic",block)
             raw = block
             block = self.reference.filter(raw)
             # Room reflections can leave intelligible speech after subtraction.
@@ -312,12 +319,16 @@ class Detector:
 
     def listen(self, on_start=None, probe=None):
         with sd.InputStream(channels=1,dtype="float32",samplerate=RATE,blocksize=512) as stream:
-            # Release an idle microphone after two minutes.
-            return self.detect((stream.read(512)[0][:,0].copy() for _ in range(3750)), on_start, probe)
+            # Voice sessions end on explicit stop or worker shutdown.
+            return self.detect((stream.read(512)[0][:,0].copy() for _ in count()), on_start, probe)
 
 
 # Whisper spells the same spoken name differently across voices.
-WAKE = re.compile(r"\bhey[\s,!.?:-]+(?:echo|neura|nura|nora|noora|neural|new\s+ra)\b[\s,!.?:-]*", re.I)
+# Quiet speech over playback can lose the initial H. Require a leading
+# vocative and a following command for this weaker transcription.
+WAKE = re.compile(
+    r"(?:\bhey[\s,!.?:-]+(?:echo|neura|nura|nora|noora|neural|new\s+ra)\b"
+    r"|^\s*a\s+echo[,!:]\s*(?=\w))[\s,!.?:-]*", re.I)
 
 
 class LiveTranscript:
@@ -365,20 +376,32 @@ def watch_for_wake(detector, recognizer, watching, interrupt, live=None, natural
     confirmed = False
 
     def blocks():
-        for _ in range(3750):
+        while True:
             active_block, active = frames.get(timeout=5)
             recent.append(active)
             yield active_block
 
     def started():
         nonlocal gated
-        gated = any(recent) and not natural
-        if natural and any(recent) and watching.is_set():
-            interrupt()
+        gated = any(recent)
+
+    def meaningful(text):
+        words = re.findall(r"\w+", text.lower())
+        # Short acknowledgements are common noise decodes. Only suppress during replies.
+        if words in (["thank"], ["thank", "you"], ["thanks"]):
+            return False
+        return any(not re.fullmatch(r"h*m+|u+h+|u+m+", word) for word in words)
 
     def probe(recorded):
         nonlocal confirmed
-        if not gated or confirmed:
+        if natural and gated and not confirmed:
+            # Wait for words before cancelling. Keep preview and probe decodes serial.
+            if watching.is_set() and len(recorded) % 25 == 0:
+                text, _ = recognizer.decode(np.concatenate(recorded))
+                if meaningful(text) and watching.is_set():
+                    confirmed = True
+                    interrupt()
+        elif not gated or confirmed:
             if live:
                 live.update(recorded)
         elif watching.is_set() and len(recorded) % 50 == 0:
@@ -399,12 +422,18 @@ def watch_for_wake(detector, recognizer, watching, interrupt, live=None, natural
             if audio is None:
                 return "stop voice", "en"
             text, lang = recognizer.decode(audio)
+            if natural and gated:
+                if not meaningful(text) and not confirmed:
+                    continue
+                if not confirmed and watching.is_set():
+                    interrupt()
+                gated = False
             match = WAKE.search(text) if gated else WAKE.match(text)
             if match:
                 if gated and not confirmed and watching.is_set():
                     interrupt()
                 return text[match.end():].strip(), lang
-            if confirmed:
+            if gated and confirmed:
                 # A partial wake detection stopped playback. Never submit the
                 # full unverified transcript if the final decode disagrees.
                 return "", lang
@@ -431,9 +460,8 @@ def self_test():
         assert re.sub(r"\W","",message.lower()) == re.sub(r"\W","",text.lower())
 
 
-def play_reply(speaker, text, language, cancelled, reference=None, on_play=None):
-    lang = "ar" if re.search(r"[\u0600-\u06ff]",text) else "ko" if re.search(r"[가-힣]",text) else language
-    if lang in ("ar","ko") and not re.search(r"[\u0600-\u06ff가-힣]",text): lang="en"
+def play_reply(speaker, text, language, cancelled, reference=None, on_play=None, meter=None):
+    lang = "ko" if language == "ko" else "en"
     # Keep output latency low and check cancellation even during long sentences.
     parts = [p for p in re.split(r"(?<=[.!?。！？؟])\s+|\n+", text) if p.strip()]
     with ThreadPoolExecutor(max_workers=1) as synth:
@@ -457,9 +485,54 @@ def play_reply(speaker, text, language, cancelled, reference=None, on_play=None)
                         on_play()
                         on_play = None
                     stream.write(samples)
+                    if meter: meter("speaker",samples)
+
+
+# Short conversational phrases often have little context in the Argos training data.
+COMMON_PHRASES = {
+    "안녕하세요": "Hello.", "안녕": "Hi.", "네": "Yes.", "아니요": "No.",
+    "감사합니다": "Thank you.", "고맙습니다": "Thank you.", "고마워요": "Thank you.",
+    "고마워": "Thanks.", "정말 감사합니다": "Thank you very much.",
+    "죄송합니다": "I'm sorry.", "미안해요": "I'm sorry.", "괜찮아요": "It's okay.",
+    "사랑해요": "I love you.", "사랑해": "I love you.", "얼마예요": "How much is it?",
+    "얼마에요": "How much is it?", "잘 지내세요?": "How are you?",
+    "만나서 반갑습니다": "Nice to meet you.", "안녕히 계세요": "Goodbye.",
+    "안녕히 가세요": "Goodbye.", "다시 말씀해 주세요": "Please say that again.",
+}
+
+
+class OfflineTranslation:
+    def __init__(self):
+        directory = ROOT.parent.parent / "translation"
+        sys.path.insert(0, str(directory / "lib"))
+        try:
+            import ctranslate2
+            import sentencepiece
+        finally:
+            sys.path.pop(0)
+        self.models = {}
+        for pair in ("en_ko", "ko_en"):
+            folder = directory / pair
+            tokenizer = sentencepiece.SentencePieceProcessor(model_file=str(folder / "sentencepiece.model"))
+            engine = ctranslate2.Translator(str(folder / "model"), device="cpu", compute_type="int8")
+            self.models[pair[:2]] = tokenizer, engine
+
+    def translate(self, text, source):
+        if source == "ko":
+            phrase = COMMON_PHRASES.get(text.rstrip(".!。！"))
+            if phrase:
+                return phrase
+        tokenizer, engine = self.models[source]
+        tokens = tokenizer.encode(text, out_type=str)
+        prediction = engine.translate_batch([tokens], beam_size=2)[0]
+        output = tokenizer.decode(prediction.hypotheses[0]).strip()
+        if not output or re.search(r"⁇|\{\{|(.)\1{9,}|^(?:login join|log in)$", output, re.I):
+            raise ValueError("Unusable translation")
+        return output
 
 
 def serve():
+    translator = None
     recognizer = detector = speaker = None
     language = "en"
     microphone = ThreadPoolExecutor(max_workers=1)
@@ -473,6 +546,14 @@ def serve():
         with lock:
             print(json.dumps(data), flush=True)
 
+    last = {}
+    def meter(channel, samples):
+        now = time.monotonic()
+        if now-last.get(channel,0) < .045: return
+        last[channel] = now
+        rms = float(np.sqrt(np.mean(samples**2)))
+        emit(event="meter",channel=channel,level=min(1, (rms*12)**.5))
+
     def on_start():
         speech_started.set()
         cancel.set()
@@ -483,7 +564,7 @@ def serve():
             if not speech_started.is_set():
                 safe_text = WAKE.sub("the wake phrase, ", text)
                 play_reply(speaker, safe_text, lang, cancel, detector.reference if detector else None,
-                           lambda: emit(event="playback"))
+                           lambda: emit(event="playback"),meter)
             emit(value="")
         except Exception as exc:
             emit(error=str(exc))
@@ -497,9 +578,18 @@ def serve():
                     recognizer = Whisper()
                     live = LiveTranscript(recognizer, emit)
                     detector = Detector()
+                    detector.meter = meter
                     result = recognizer.name
                 if job.get("style"):
                     speaker = Speaker(job["style"])
+            elif job["op"]=="translation":
+                if translator is None:
+                    translator = OfflineTranslation()
+            elif job["op"]=="translate":
+                source = language
+                if re.search("[가-힣]", job["text"]):
+                    source = "ko"
+                result = json.dumps(["ko" if source == "en" else "en", translator.translate(job["text"], source)])
             elif job["op"]=="watch":
                 if capture is not None: raise RuntimeError("Already listening")
                 speech_started.clear()
@@ -528,7 +618,7 @@ def serve():
                 continue
             elif job["op"]=="speak":
                 cancel.clear()
-                threading.Thread(target=playback,args=(job["text"].strip(),language),daemon=True).start()
+                threading.Thread(target=playback,args=(job["text"].strip(),job.get("language","en")),daemon=True).start()
                 continue
             else:
                 raise ValueError("Invalid operation")

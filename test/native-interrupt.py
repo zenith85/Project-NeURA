@@ -110,7 +110,13 @@ def test_gate(transcripts, expected, interrupted, natural=False):
     assert result[0] == expected and events == interrupted, (result, events)
 
 
+test_gate(["Thank you.", "Next question"], "Next question", [], natural=True)
+test_gate(["Thank you, stop now."], "Thank you, stop now.", [True], natural=True)
+test_gate(["Hmm.", "Next question"], "Next question", [], natural=True)
+test_gate(["Mmm.", "Next question"], "Next question", [], natural=True)
 test_gate(["Wait, go back."], "Wait, go back.", [True], natural=True)
+test_gate(["A Echo, change the voice to M2."], "change the voice to M2.", [True])
+test_gate(["I heard a echo, yesterday.", "Next question"], "Next question", [])
 test_gate(["Hey Echo!"], "", [True])
 test_gate(["Hey, Echo, change to M2."], "change to M2.", [True])
 test_gate(["Echo!", "What time is it?"], "What time is it?", [])
@@ -123,6 +129,8 @@ assert module["WAKE"].sub("the wake phrase, ", "Hey Echo, hi") == "the wake phra
 sd.InputStream = TestInput
 sd.OutputStream = TestOutput
 Detector.listen = listen
+# Supertonic samples random latent noise. Keep the test utterances reproducible.
+np.random.seed(42)
 speaker = Speaker("M2")
 first = synth("Hello, how are you doing today? I would like to hear about the weather tomorrow morning.")
 ordinary = synth("Hello, how are you today?")
