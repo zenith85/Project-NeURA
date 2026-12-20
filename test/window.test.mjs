@@ -24,3 +24,34 @@ test("terminal resize and minimize transcript",()=>{
  for(const text of ["resize your window to 2.5%","resize your window to 110%","don't minimize your window","minimize Chrome"])
    assert.equal(windowAction(text),undefined);
 });
+
+test("right alignment selects the marked window among two windows of one host",{
+  skip:process.platform!=="win32",timeout:15000
+},async()=>{
+ const {execFile}=await import("node:child_process");
+ const {promisify}=await import("node:util");
+ const {readFileSync}=await import("node:fs");
+ const {randomUUID}=await import("node:crypto");
+ const marker="NeURA-"+randomUUID();
+ const code=readFileSync(new URL("../dist/window.js",import.meta.url),"utf8");
+ const body=code.split("const script = "+String.fromCharCode(96))[1].split(String.fromCharCode(96)+";")[0]
+   .replace(/\$\{marker\}/g,marker).replace(/\$\{action\}/g,"right")
+   .replace(/\$\{(?:percent|delta)\}/g,"0").replace(/\$\{undo[^}]+\}/g,"")
+   .replace(/^\$hosts=.*$/m,"$hosts=@($PID)");
+ // Both test forms belong to this one disposable PowerShell process.
+ const script=[
+   "Add-Type -AssemblyName System.Windows.Forms",
+   "$first=New-Object Windows.Forms.Form; $second=New-Object Windows.Forms.Form",
+   "$first.Text='Unrelated'; $second.Text='"+marker+"'",
+   "foreach($f in @($first,$second)){$f.ShowInTaskbar=$false;$f.Opacity=0;$f.Show()}",
+   "$original=$first.Bounds",
+   body,
+   "if($h -ne $second.Handle -or $first.Bounds -ne $original){throw 'wrong window'}",
+   "if([TerminalLayout]::Find('missing-marker',[int[]]$hosts) -ne [IntPtr]::Zero){throw 'unsafe fallback'}",
+   "$first.Text=$second.Text",
+   "if([TerminalLayout]::Find('"+marker+"',[int[]]$hosts) -ne [IntPtr]::Zero){throw 'ambiguous marker'}"
+ ].join("\n");
+ assert.ok(script.includes("$hosts=@($PID)"));
+ await promisify(execFile)("powershell.exe",["-NoProfile","-NonInteractive","-STA","-Command",script],
+   {windowsHide:true,timeout:12000});
+});

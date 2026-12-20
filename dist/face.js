@@ -41,7 +41,14 @@ export function weatherForReply(question, reply) {
         return "sun";
     return "cloud";
 }
+let activeWork;
+export function workFace(stage) {
+    activeWork = stage;
+    face(stage ?? "idle");
+}
 export function face(state) {
+    if (activeWork && state !== activeWork)
+        return;
     const pipe = windowProcess?.stdin;
     if (pipe?.writable)
         pipe.write(state + "\n");

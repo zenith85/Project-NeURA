@@ -21,6 +21,8 @@ test("direct voice commands",()=>{
  assert.equal(libraryAction("Hide the panel.")?.kind,"hide");
  assert.equal(libraryAction("Add a new skill for organizing photos").topic,"organizing photos");
  assert.equal(libraryAction("Add a feature to count words").topic,"count words");
+ for(const request of ["Implement a new feature to save notes","Please add silent translation mode","I want you to create a feature for NeURA to export notes"])
+   assert.equal(libraryAction(request)?.kind,"feature",request);
  for(const query of ["Don't hide the panel","How can I add a feature to this app?","close the window","learn about clouds"])
    assert.equal(libraryAction(query),undefined);
 });

@@ -17,12 +17,17 @@ export function codexExecutable() {
                 return file;
     }
 }
+export function codexArgs(access = "workspace") {
+    const full = access === "full";
+    return [...(full ? ["--ask-for-approval", "never"] : []), "exec", "--json", "--sandbox",
+        full ? "danger-full-access" : "workspace-write", "--skip-git-repo-check", "-"];
+}
 // Prompts are data on stdin, never shell arguments. Only surface the final answer.
-export async function runCodex(task, signal, cwd = process.cwd(), exe = codexExecutable()) {
+export async function runCodex(task, signal, cwd = process.cwd(), exe = codexExecutable(), access = "workspace") {
     if (!exe)
         throw Error("Codex CLI unavailable. Install Codex and run codex login.");
     signal?.throwIfAborted();
-    const child = spawn(exe, ["exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check", "-"], { cwd, signal, windowsHide: true, stdio: "pipe" });
+    const child = spawn(exe, codexArgs(access), { cwd, signal, windowsHide: true, stdio: "pipe" });
     let answer = "", failure = "", stderr = "";
     child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-1000); });
     child.stdin.on("error", () => { }); // launch errors and early exits are handled below

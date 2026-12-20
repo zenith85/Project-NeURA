@@ -303,13 +303,16 @@ class Detector:
                         on_start()
                 continue
             recorded.append(block)
-            if probe and len(recorded) >= 20 and len(recorded) % 5 == 0 and quiet < 6:
-                probe(recorded)
             if p>=0.35:
                 voiced+=1
                 quiet=0
             else:
                 quiet+=1
+            # Probe short commands at the first pause, before the 800 ms endpoint.
+            if probe and on_start and quiet == 5:
+                probe(recorded, pause=True)
+            elif probe and quiet < 6 and len(recorded) >= (15 if on_start else 20) and len(recorded) % 5 == 0:
+                probe(recorded)
             if quiet>=25 or len(recorded)>=920:
                 if voiced>=5: return np.concatenate(recorded)
                 recorded.clear()
@@ -361,7 +364,7 @@ class LiveTranscript:
         self.previous = ""
 
 
-def watch_for_wake(detector, recognizer, watching, interrupt, live=None, natural=False):
+def watch_for_wake(detector, recognizer, watching, interrupt, live=None, natural=False, paused=None):
     # Snapshot the gate when audio arrives. A reply ending during decoding
     # must never turn an old microphone echo into a fresh user request.
     frames = Queue(maxsize=1024)
@@ -378,6 +381,8 @@ def watch_for_wake(detector, recognizer, watching, interrupt, live=None, natural
     def blocks():
         while True:
             active_block, active = frames.get(timeout=5)
+            if paused is not None and paused.is_set():
+                return
             recent.append(active)
             yield active_block
 
@@ -392,11 +397,11 @@ def watch_for_wake(detector, recognizer, watching, interrupt, live=None, natural
             return False
         return any(not re.fullmatch(r"h*m+|u+h+|u+m+", word) for word in words)
 
-    def probe(recorded):
+    def probe(recorded, pause=False):
         nonlocal confirmed
         if natural and gated and not confirmed:
             # Wait for words before cancelling. Keep preview and probe decodes serial.
-            if watching.is_set() and len(recorded) % 25 == 0:
+            if watching.is_set() and (pause or len(recorded) == 15 or len(recorded) % 25 == 0):
                 text, _ = recognizer.decode(np.concatenate(recorded))
                 if meaningful(text) and watching.is_set():
                     confirmed = True
@@ -404,7 +409,7 @@ def watch_for_wake(detector, recognizer, watching, interrupt, live=None, natural
         elif not gated or confirmed:
             if live:
                 live.update(recorded)
-        elif watching.is_set() and len(recorded) % 50 == 0:
+        elif watching.is_set() and (pause or len(recorded) % 25 == 0):
             text, _ = recognizer.decode(np.concatenate(recorded[-80:]))
             if WAKE.search(text):
                 confirmed = True
@@ -460,15 +465,20 @@ def self_test():
         assert re.sub(r"\W","",message.lower()) == re.sub(r"\W","",text.lower())
 
 
-def play_reply(speaker, text, language, cancelled, reference=None, on_play=None, meter=None):
+def play_reply(speaker, text, language, cancelled, synth, reference=None, on_play=None, meter=None):
     lang = "ko" if language == "ko" else "en"
     # Keep output latency low and check cancellation even during long sentences.
     parts = [p for p in re.split(r"(?<=[.!?。！？؟])\s+|\n+", text) if p.strip()]
-    with ThreadPoolExecutor(max_workers=1) as synth:
-        future = None
+    future = None
+    try:
         for i, part in enumerate(parts):
             if cancelled.is_set(): break
-            data, rate = future.result() if future else speaker.render(part, lang)
+            if future is None:
+                future = synth.submit(speaker.render, part, lang)
+            while not future.done():
+                if cancelled.wait(.02): return
+            data, rate = future.result()
+            future = None
             if cancelled.is_set(): break
             if i+1 < len(parts):
                 future = synth.submit(speaker.render, parts[i+1], lang)
@@ -486,6 +496,9 @@ def play_reply(speaker, text, language, cancelled, reference=None, on_play=None,
                         on_play = None
                     stream.write(samples)
                     if meter: meter("speaker",samples)
+    finally:
+        if future is not None:
+            future.cancel()
 
 
 # Short conversational phrases often have little context in the Argos training data.
@@ -536,8 +549,12 @@ def serve():
     recognizer = detector = speaker = None
     language = "en"
     microphone = ThreadPoolExecutor(max_workers=1)
+    # An in-flight render can outlive a cancelled reply. Serialize all access
+    # to the speaker without holding up the microphone or playback completion.
+    synth = ThreadPoolExecutor(max_workers=1)
     capture = None
     watching = threading.Event()
+    paused = threading.Event()
     speech_started = threading.Event()
     cancel = threading.Event()
     lock = threading.Lock()
@@ -563,7 +580,7 @@ def serve():
         try:
             if not speech_started.is_set():
                 safe_text = WAKE.sub("the wake phrase, ", text)
-                play_reply(speaker, safe_text, lang, cancel, detector.reference if detector else None,
+                play_reply(speaker, safe_text, lang, cancel, synth, detector.reference if detector else None,
                            lambda: emit(event="playback"),meter)
             emit(value="")
         except Exception as exc:
@@ -590,11 +607,19 @@ def serve():
                 if re.search("[가-힣]", job["text"]):
                     source = "ko"
                 result = json.dumps(["ko" if source == "en" else "en", translator.translate(job["text"], source)])
+            elif job["op"]=="pause_watch":
+                watching.clear()
+                paused.set()
+                if capture is not None:
+                    pending, capture = capture, None
+                    pending.result()
+                speech_started.clear()
             elif job["op"]=="watch":
+                paused.clear()
                 if capture is not None: raise RuntimeError("Already listening")
                 speech_started.clear()
                 watching.set()
-                capture = microphone.submit(watch_for_wake, detector, recognizer, watching, on_start, live, job.get("natural") is True)
+                capture = microphone.submit(watch_for_wake, detector, recognizer, watching, on_start, live, job.get("natural") is True, paused)
             elif job["op"]=="listen":
                 watching.clear()
                 if capture is not None:
@@ -612,7 +637,7 @@ def serve():
                         result = WAKE.sub("", result, count=1) if WAKE.match(result) else result
                 speech_started.clear()
             elif job["op"]=="style":
-                speaker.set_style(job["style"])
+                synth.submit(speaker.set_style, job["style"]).result()
             elif job["op"]=="cancel":
                 cancel.set()
                 continue

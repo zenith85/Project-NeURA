@@ -41,8 +41,8 @@ test("floating window closes when its owner disappears", {
   await delay(1800);
   assert.equal(ui.exitCode, null, errors);
   ui.stdin.write("thinking\nhappy\ncurious\nconcerned\n");
-  for (const state of ["sun", "wind", "cloud", "rain"]) {
-    ui.stdin.write(state + "\nspeaking\n");
+  for (const state of ["sun", "wind", "cloud", "rain", "coding", "testing", "installing"]) {
+    ui.stdin.write(state + "\n");
     await delay(160);
     assert.equal(ui.exitCode, null, errors);
   }

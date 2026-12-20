@@ -28,3 +28,24 @@ export function flip(previous:string,next:string,frame:number){
     return set[(frame+i*3)%set.length];
   }).join("");
 }
+
+// Keep the full reply in the terminal. Never read a build log or table aloud.
+export function voiceBrief(text:string,language:Language="en"){
+  const details=language==="ko"?"자세한 내용은 터미널에서 확인하세요.":"Details are in the terminal.";
+  if(/^Build and tests passed\. Updated /.test(text))
+    return language==="ko"?"테스트를 통과했고 설치했어요. NeURA를 다시 시작하세요.":"Tests passed. The changes are installed. Restart NeURA to load them.";
+  const plain=text.split(/\r?\n/).filter(line=>!/^\s*(?:\||[•▸]|[-=]{3}|\d+\.\s)/.test(line))
+    .join("\n").trim();
+  if(!plain) return details;
+  if(plain.length<=160 && plain.split("\n").length<=2) return plain;
+  const sentences=plain.split(/(?<=[.!?。！？])\s+|\n+/);
+  let lead=sentences[0].trim();
+  if(lead.length<55 && sentences[1] && lead.length+sentences[1].length<155)
+    lead+=" "+sentences[1];
+  if(lead.length>160){
+    const boundary=lead.slice(0,160).match(/^(.{30,145})[,;:—]\s/);
+    if(!boundary) return details;
+    lead=boundary[1]+".";
+  }
+  return lead+" "+details;
+}

@@ -40,6 +40,11 @@ test("browser consent and NeURA's own tool loop with a simulated OpenAI service"
   const retry=run("run","inline call trial");
   assert.match(retry.stdout,/RECOVERY_VERIFIED/,retry.stdout+retry.stderr);
   assert.doesNotMatch(retry.stdout,/LEAK_SENTINEL/);
+  assert.equal(run("config","set","autoApprove","true").status,0);
+  const saved=run("run","/agent check tests");
+  assert.match(saved.stdout,/NEURA_TOOL_OK/,saved.stderr+saved.stdout);
+  assert.doesNotMatch(saved.stdout,/Let NeURA work|\[y\/N\]/);
+  assert.equal(run("config","set","autoApprove","false").status,0);
   const config = readFileSync(join(dir, ".neura", "config.json"), "utf8");
   assert.equal(JSON.parse(config).provider, "chatgpt");
   assert.ok(!config.includes("fake-token"));
@@ -90,12 +95,33 @@ test("browser consent and NeURA's own tool loop with a simulated OpenAI service"
   const controls=run("run","bring my toolbox back and give the terminal a quarter of the display");
   assert.match(controls.stdout,/CONTROL_RESULTS_VERIFIED/,controls.stderr+controls.stdout);
   input="n\n";
-  const declined=run("run","/agent check tests","--yes");
+  const incomplete=run("run","Add something to the interpreter fixture");
+  assert.match(incomplete.stdout,/What should the new feature do/,incomplete.stdout+incomplete.stderr);
+  assert.doesNotMatch(incomplete.stdout,/Let Codex|develop_neura|install if tests pass/);
+  const invalid=run("run","Activate the mystery panel","--yes");
+  assert.match(invalid.stdout,/Which existing feature/,invalid.stderr+invalid.stdout);
+  assert.doesNotMatch(invalid.stdout,/temporary copy|Skill List|Let Codex/);
+  const delegate=run("run","Debug the parser fixture");
+  assert.match(delegate.stdout,/Let Codex CLI edit and run commands .*Debug the parser fixture and run its tests/,delegate.stdout);
+  assert.match(delegate.stdout,/Cancelled/);
+  assert.doesNotMatch(delegate.stdout,/Codex is working/);
+  if(process.platform==="win32") writeFileSync(join(dir,"codex.exe"),"mock");
+  for(const task of ["Debug the parser fixture","/codex check tests"]){
+    const auto=spawnSync(process.execPath,["--import",mock,cli,"run",task,"--yes"],{
+      cwd:dir,encoding:"utf8",input:"",timeout:12000,
+      env:{...process.env,PATH:dir+(process.platform==="win32"?";":":")+process.env.PATH,
+        USERPROFILE:dir,HOME:dir,NEURA_PROVIDER:"chatgpt"}
+    });
+    assert.match(auto.stdout,/CODEX_FIXTURE_OK/,auto.stdout+auto.stderr);
+    assert.doesNotMatch(auto.stdout,/Let Codex|\[y\/N\]/);
+  }
+  const declined=run("run","/agent check tests");
   input="";
   assert.match(declined.stdout,/Let NeURA work/);
   assert.doesNotMatch(declined.stdout,/Skill List|Codex is working/);
   input="y\n";
-  const accepted=run("run","/agent check tests");
+  const accepted=run("run","/agent check tests","--yes");
+  assert.doesNotMatch(accepted.stdout,/Let NeURA work|\[y\/N\]/);
   assert.match(accepted.stdout,/NEURA_TOOL_OK/,accepted.stderr+accepted.stdout);
   writeFileSync(join(dir,"large.txt"),Array.from({length:1000},(_,i)=>"line "+(i+1)).join("\n"));
   const workspace=run("run","native workspace trial","--yes");
@@ -103,7 +129,8 @@ test("browser consent and NeURA's own tool loop with a simulated OpenAI service"
   assert.equal(readFileSync(join(dir,"large.txt"),"utf8").split("\n")[219],"UPDATED");
   const mcpFile=join(dir,".neura","mcp.json");
   writeFileSync(mcpFile,JSON.stringify({mcpServers:{local:{command:process.execPath,args:[fileURLToPath(new URL("./mock-mcp.mjs",import.meta.url)),"--fixture-stdio"]}}}));
-  const mcp=run("run","native MCP trial");
+  const mcp=run("run","native MCP trial","--yes");
+  assert.doesNotMatch(mcp.stdout,/\[y\/N\]/);
   assert.match(mcp.stdout,/MCP_VERIFIED/,mcp.stdout+mcp.stderr);
   rmSync(mcpFile);
   input="";
@@ -128,6 +155,45 @@ test("browser consent and NeURA's own tool loop with a simulated OpenAI service"
       env: {...process.env, USERPROFILE: dir, HOME: dir, NEURA_PROVIDER: "chatgpt", NEURA_TEST_WEB: "1"}
     });
     assert.equal(voice.status, 0, voice.stderr);
+    const autoVoice=spawnSync(process.execPath,["--import",mock,"--import",
+      new URL("./mock-voice.mjs",import.meta.url).href,cli,"--yes"],{
+      cwd:dir,encoding:"utf8",input:"/voice natural\n/exit\n",timeout:12000,
+      env:{...process.env,USERPROFILE:dir,HOME:dir,NEURA_PROVIDER:"chatgpt",NEURA_TEST_AUTO:"1",NEURA_REPAIR_TEST:"1"}
+    });
+    assert.equal((autoVoice.stdout.match(/SPOKEN NeURA can already restart itself/g)??[]).length,2,autoVoice.stdout+autoVoice.stderr);
+    assert.match(autoVoice.stdout,/Repairs are disabled during tests/,autoVoice.stdout+autoVoice.stderr);
+    assert.doesNotMatch(autoVoice.stdout+autoVoice.stderr,/Let Codex|\[y\/N\]|Unexpected agent call/);
+    const intake=spawnSync(process.execPath,["--import",mock,"--import",
+      new URL("./mock-voice.mjs",import.meta.url).href,cli],{
+      cwd:dir,encoding:"utf8",input:"/voice natural\n/exit\n",timeout:12000,
+      env:{...process.env,USERPROFILE:dir,HOME:dir,NEURA_PROVIDER:"chatgpt",NEURA_TEST_INTAKE:"1"}
+    });
+    assert.equal(intake.status,0,intake.stdout+intake.stderr);
+    assert.match(intake.stdout,/SPOKEN What would you like to add to Translation Mode/,intake.stdout);
+    assert.match(intake.stdout,/Feature request cancelled/);
+    assert.doesNotMatch(intake.stdout+intake.stderr,/Let Codex|develop_neura|install if tests pass|Unexpected agent call/);
+    for(const entry of ["voice","terminal"]){
+      const silent=spawnSync(process.execPath,["--import",mock,"--import",
+        new URL("./mock-voice.mjs",import.meta.url).href,cli],{
+        cwd:dir,encoding:"utf8",input:(entry==="voice"?"/voice natural":"/translate")+"\n/exit\n",timeout:12000,
+        env:{...process.env,USERPROFILE:dir,HOME:dir,NEURA_PROVIDER:"chatgpt",NEURA_TEST_SILENT:entry}
+      });
+      const log=silent.stdout+silent.stderr;
+      assert.equal(silent.status,0,log);
+      assert.match(log,/INIT true undefined/,log);
+      assert.match(log,/Take a photo. → 번역 완료/,log);
+      assert.match(log,/안녕하세요. → Hello\./,log);
+      assert.doesNotMatch(log,/SPOKEN|Take one webcam|Stop silent translation mode. →|unavailable|Check the microphone/);
+    }
+    const translation=spawnSync(process.execPath,["--import",mock,"--import",
+      new URL("./mock-voice.mjs",import.meta.url).href,cli],{
+      cwd:dir,encoding:"utf8",input:"/voice natural\n/exit\n",timeout:12000,
+      env:{...process.env,USERPROFILE:dir,HOME:dir,NEURA_PROVIDER:"chatgpt",NEURA_TEST_TRANSLATION:"1"}
+    });
+    assert.equal(translation.status,0,translation.stdout+translation.stderr);
+    assert.equal((translation.stdout.match(/SPOKEN Which two languages/g)??[]).length,2,translation.stdout+translation.stderr);
+    assert.equal((translation.stdout.match(/SPOKEN 번역 완료/g)??[]).length,2,translation.stdout+translation.stderr);
+    assert.doesNotMatch(translation.stdout,/temporary copy|Skill List|Let Codex|Take one webcam/);
     const handoff = spawnSync(process.execPath, ["--import", mock, "--import",
       new URL("./mock-voice.mjs", import.meta.url).href, cli], {
       cwd: dir, encoding: "utf8", input: "/voice normal\nn\n/exit\n", timeout: 12000,

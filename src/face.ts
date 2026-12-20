@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-type State = "idle" | "listening" | "thinking" | "speaking" | "happy" | "curious" | "concerned";
+export type WorkStage = "coding"|"testing"|"installing";
+type State = WorkStage | "idle" | "listening" | "thinking" | "speaking" | "happy" | "curious" | "concerned";
 let windowProcess: ChildProcess | undefined;
 
 export function startFace() {
@@ -41,7 +42,14 @@ export function weatherForReply(question: string, reply: string): Weather | unde
   return "cloud";
 }
 
+let activeWork:WorkStage|undefined;
+export function workFace(stage?:WorkStage){
+  activeWork=stage;
+  face(stage ?? "idle");
+}
+
 export function face(state: State | Weather) {
+  if(activeWork && state!==activeWork) return;
   const pipe = windowProcess?.stdin;
   if (pipe?.writable) pipe.write(state + "\n");
 }

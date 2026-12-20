@@ -21,7 +21,9 @@ export function libraryAction(raw:string, previousReply="") {
   if (/^(?:undo|roll back|remove) (?:the |your )?last (?:learned )?skill$/i.test(text)) return {kind:"undo"} as const;
   if (/^(?:undo|roll back) (?:the |your )?last feature$/i.test(text)) return {kind:"rollback"} as const;
   const match=text.match(/^(?:learn how to|(?:add|create|learn|build|develop) (?:a )?(?:new )?skill(?: for| to| called)?)[ ,:]+(.+)$/i);
-  const feature=text.match(/^(?:add|build|develop|create) (?:a )?(?:new )?feature(?: to yourself| for yourself)?(?: to| for)?[ ,:]+(.+)$/i);
+  const feature=request.match(/^(?:add|build|develop|create|implement|make|code) (?:(?:a|another|the) )?(?:new )?feature(?: (?:to|for) (?:yourself|neura))?(?: to| for)?[ ,:]+(.+)$/i);
+  const mode=request.match(/^(?:you )?(?:add|build|develop|create|implement|make) (?:a |an )?(?:new )?([\w -]{1,70} mode)(?: (?:to|for) (?:yourself|neura))?(?:[,.:] .*)?$/i);
+  if(mode) return {kind:"feature",topic:request} as const;
   if(feature) return {kind:"feature",topic:feature[1]} as const;
   if(match) return {kind:"learn",topic:match[1].replace(/^(?:a )?(?:new )?skill (?:for |to )?/i,"")} as const;
 }
@@ -34,6 +36,8 @@ const builtins=[
   ["Voice controls","Preview and change voices"],
   ["Camera","Take one photo and save it in Pictures/NeURA"],
   ["Object recognition","Detect common objects in an approved photo offline; requires one-time setup from object-recognition/README.md"],
+  ["Restart NeURA","Say reboot yourself or type /restart to start a fresh session"],
+  ["Silent Translation","Type /translate or say start silent translation mode"],
   ["Translation Mode","Say start translation mode in Whisper voice for offline English and Korean"],
   ["Codex","Use Codex CLI with /codex or say Use Codex"],
   ["Coding agent","Review a native NeURA task with /agent"],
@@ -61,11 +65,11 @@ export async function showPanel(skills:Entry[],features:Entry[],status:string,op
   return renderPanel(items,status,false);
 }
 
-export function showTranslation(items:Entry[],status:string){
-  return renderPanel(items.map(item=>({...item,group:""})),status,true);
+export function showTranslation(items:Entry[],status:string,silent=false){
+  return renderPanel(items.map(item=>({...item,group:""})),status,true,silent);
 }
 
-async function renderPanel(items:(Entry & {group:string})[],status:string,translation:boolean){
+async function renderPanel(items:(Entry & {group:string})[],status:string,translation:boolean,silent=false){
   if(process.platform!=="win32" || !process.stdin.isTTY) return false;
   if(translating!==translation) hidePanel();
   translating=translation;
@@ -91,7 +95,7 @@ async function renderPanel(items:(Entry & {group:string})[],status:string,transl
     const timer=setTimeout(closed,5000);
     child.once("close",closed);
     child.stdout.once("data",ready);
-    child.stdin.write(JSON.stringify({items,status,translation})+"\n");
+    child.stdin.write(JSON.stringify({items,status,translation,silent})+"\n");
   });
 }
 

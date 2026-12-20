@@ -4,13 +4,30 @@ type Worker = {
 };
 type Output = (status:string, source?:string, translated?:string, target?:"en"|"ko")=>Promise<void>;
 
+export function silentTranslationRequest(raw:string){
+  return /^(?:\/translate|(?:(?:hey )?neura[ ,]+)?(?:(?:can|could|would) you )?(?:please )?(?:(?:start|enter|open|activate|enable|switch to|turn on|use) )?(?:the )?(?:silent|text[ -]only|only text) (?:translation|translator)(?: (?:mode|node))?)[.!?]*$/i.test(raw.trim());
+}
+
+// Keep unambiguous voice controls local, including common Whisper substitutions.
+export function translationControl(raw:string){
+  const request=raw.toLowerCase().replace(/[.,!?。！？]/g," ").trim().replace(/\s+/g," ")
+    .replace(/^(?:(?:hey|neura|okay|ok|so|now|just|please|go ahead and|i want you to|i'd like to|i want to|(?:can|could|would|will) you) )+/,"")
+    .replace(/(?: (?:please|now|for me|right now))+$/,"");
+  if(/^(?:번역 ?모드(?: 시작| 켜 줘| 켜줘)?|번역 시작)$/.test(request)) return "start";
+  if(/^(?:번역( 모드)? (종료|중지)|cancel)$/.test(request)) return "stop";
+  const match=request.match(/^(?:(start|enter|open|enable|activate|launch|run|use|turn on|switch to|go into|put me in|bring up|stop|exit|end|close|deactivate|disable|turn off) )?(?:(?:the|your|my|offline|live) )*(translation|translator|translate|interpreter)(?: (mode|node|mod|window|panel))?$/);
+  if(!match || (!match[1] && !match[3])) return;
+  return /^(stop|exit|end|close|deactivate|disable|turn off)$/.test(match[1]) ? "stop" : "start";
+}
+
 export class TranslationMode {
   private state:"off"|"pair"|"active"="off";
   constructor(private output:Output,private close:()=>void){}
   get enabled(){return this.state!=="off";}
   async handle(raw:string,worker?:Worker){
-    const command=raw.toLowerCase().replace(/[.,!?。！？]/g,"").trim();
-    if(/^(?:(?:please )?(?:start|enter|open|enable) )?translation mode$|^번역 모드( 시작)?$/.test(command)){
+    const command=raw.toLowerCase().replace(/[.,!?。！？]/g," ").trim().replace(/\s+/g," ");
+    const control=translationControl(raw);
+    if(control==="start"){
       if(!worker){
         await this.output("Translation requires offline Whisper voice mode.");
         return true;
@@ -20,7 +37,7 @@ export class TranslationMode {
       return true;
     }
     if(!this.enabled || !worker) return false;
-    if(/^(?:(?:stop|exit|end|close) translation(?: mode)?|번역( 모드)? (종료|중지)|cancel)$/.test(command)){
+    if(control==="stop"){
       this.state="off";
       this.close();
       return true;

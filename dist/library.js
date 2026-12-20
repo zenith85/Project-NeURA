@@ -24,7 +24,10 @@ export function libraryAction(raw, previousReply = "") {
     if (/^(?:undo|roll back) (?:the |your )?last feature$/i.test(text))
         return { kind: "rollback" };
     const match = text.match(/^(?:learn how to|(?:add|create|learn|build|develop) (?:a )?(?:new )?skill(?: for| to| called)?)[ ,:]+(.+)$/i);
-    const feature = text.match(/^(?:add|build|develop|create) (?:a )?(?:new )?feature(?: to yourself| for yourself)?(?: to| for)?[ ,:]+(.+)$/i);
+    const feature = request.match(/^(?:add|build|develop|create|implement|make|code) (?:(?:a|another|the) )?(?:new )?feature(?: (?:to|for) (?:yourself|neura))?(?: to| for)?[ ,:]+(.+)$/i);
+    const mode = request.match(/^(?:you )?(?:add|build|develop|create|implement|make) (?:a |an )?(?:new )?([\w -]{1,70} mode)(?: (?:to|for) (?:yourself|neura))?(?:[,.:] .*)?$/i);
+    if (mode)
+        return { kind: "feature", topic: request };
     if (feature)
         return { kind: "feature", topic: feature[1] };
     if (match)
@@ -37,6 +40,8 @@ const builtins = [
     ["Voice controls", "Preview and change voices"],
     ["Camera", "Take one photo and save it in Pictures/NeURA"],
     ["Object recognition", "Detect common objects in an approved photo offline; requires one-time setup from object-recognition/README.md"],
+    ["Restart NeURA", "Say reboot yourself or type /restart to start a fresh session"],
+    ["Silent Translation", "Type /translate or say start silent translation mode"],
     ["Translation Mode", "Say start translation mode in Whisper voice for offline English and Korean"],
     ["Codex", "Use Codex CLI with /codex or say Use Codex"],
     ["Coding agent", "Review a native NeURA task with /agent"],
@@ -64,10 +69,10 @@ export async function showPanel(skills, features, status, open = true) {
         console.log("Skill List\n" + items.map(i => "  " + i.name + "  " + i.description).join("\n"));
     return renderPanel(items, status, false);
 }
-export function showTranslation(items, status) {
-    return renderPanel(items.map(item => ({ ...item, group: "" })), status, true);
+export function showTranslation(items, status, silent = false) {
+    return renderPanel(items.map(item => ({ ...item, group: "" })), status, true, silent);
 }
-async function renderPanel(items, status, translation) {
+async function renderPanel(items, status, translation, silent = false) {
     if (process.platform !== "win32" || !process.stdin.isTTY)
         return false;
     if (translating !== translation)
@@ -96,7 +101,7 @@ async function renderPanel(items, status, translation) {
         const timer = setTimeout(closed, 5000);
         child.once("close", closed);
         child.stdout.once("data", ready);
-        child.stdin.write(JSON.stringify({ items, status, translation }) + "\n");
+        child.stdin.write(JSON.stringify({ items, status, translation, silent }) + "\n");
     });
 }
 export async function draftSkill(topic, model, signal, ask = respond) {

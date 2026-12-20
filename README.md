@@ -12,9 +12,11 @@ A Brave Search key configured under `/setup` option 9 takes precedence and enabl
 
 Voice and text use the same controls. Try ?Move your terminal to the right and then make it occupy 25% of the screen.? For relative changes, try ?Make it a little smaller?, ?A little more?, then ?Go back to how you were?. NeURA keeps up to 12 previous terminal layouts in the current conversation. Undo applies to the same terminal window only.
 
-Give NeURA the task directly. It uses the selected model and its own tools to plan, search, edit and test. Independent reads can run together. Changes and approvals run in order. Say “try again” to resume an unfinished request. Use `/agent <task>` to review the task before it starts. Use `/codex <task>` or say “Use Codex to …” for the installed Codex CLI. After keyboard confirmation, Codex executes the task in the current folder with workspace-write access using its own account and model settings. It can edit files and execute commands. Use `codex login` first.
+Give NeURA the task directly. It uses the selected model and its own tools to plan, search, edit and test. Independent reads can run together. Changes and approvals run in order. Say “try again” to resume an unfinished request. Use `/agent <task>` for the native agent. Use `/codex <task>` or say “Use Codex to …” for the installed Codex CLI. NeURA can also propose a Codex handoff for complex coding work from ordinary conversation. Codex follows the session approval setting and executes the task in the current folder using its own account and model settings. Workspace-write is the default. It can edit files and execute commands. Use `codex login` first.
 
-For NeURA self-development, say “add a feature to …” or “fix yourself …”. NeURA prefers the installed Codex CLI for a disposable proposal and uses its native workflow if unavailable. Review the proposed changes before allowing tests and installation. Codex proposals can add and edit TypeScript modules under src and Python or PowerShell scripts under voice. Use the workspace command for broader changes such as dependencies. Voice and chat processing use the configured NeURA provider outside delegated tasks.
+Set `neura config set codexAccess full` to let Codex tasks run without sandboxing or further Codex approval prompts. This includes self-development sessions. A temporary working folder does not isolate these sessions. They can access files outside the project, use the network and run commands with your operating system privileges. With Auto-approve enabled, nearby voices can initiate full-access Codex tasks without a keyboard check. Use `/yes off` to require confirmation. Restore the default with `neura config set codexAccess workspace` and restart NeURA.
+
+For NeURA self-development, say “add a feature to …” or “fix yourself …”. NeURA uses the installed Codex CLI to prepare a proposal. For new features, NeURA requires Codex and reports an unavailable CLI directly. It can use its native workflow for repairs without Codex. Codex proposals can add and edit TypeScript modules under src and Python or PowerShell scripts under voice, plus add regression tests under test. Use the workspace command for broader changes such as dependencies. Voice and chat processing use the configured NeURA provider outside delegated tasks.
 
 ## MCP tools
 
@@ -37,7 +39,7 @@ Use `neura mcp`, `/mcp` or say “list MCP tools” to check discovery. Configur
 }
 ```
 
-Discovery starts enabled local programs with your account permissions and connects to enabled HTTP endpoints for each model turn. Use absolute executable and script paths for local servers. Local servers default to the workspace directory. Set an absolute `cwd` to override this. HTTP servers require HTTPS except on loopback. Supply bearer tokens via environment variables. The selected model receives tool descriptions, schemas and returned text. Each MCP tool call requires keyboard approval even with automatic workspace approvals enabled. Connections close at the end of the turn. No servers are enabled by default.
+Discovery starts enabled local programs with your account permissions and connects to enabled HTTP endpoints for each model turn. Use absolute executable and script paths for local servers. Local servers default to the workspace directory. Set an absolute `cwd` to override this. HTTP servers require HTTPS except on loopback. Supply bearer tokens via environment variables. The selected model receives tool descriptions, schemas and returned text. MCP tools follow Auto-approve. Enable only servers you trust. Connections close at the end of the turn. No servers are enabled by default.
 
 ## Floating face on Windows
 
@@ -124,7 +126,7 @@ neura setup
 
 Choose 1–4 for Claude, OpenAI API, local Ollama, or ChatGPT. Choose 5 for models, 6 for approvals, 7 for step limits, 8 for shell timeouts, 9 for Brave Search, 10 for Windows voices, 11 for skills, 12 for memory, or 13 for updates.
 
-Each completed choice saves immediately. Press 0 or Enter to go back or finish. Automatic approval applies to future sessions in all workspaces. Use `/yes on` for a temporary change instead.
+Each completed choice saves immediately. Press 0 or Enter to go back or finish. Run `neura config set autoApprove true` to persist automatic approval for future sessions in all workspaces. This includes Codex, MCP, rollback and direct photo commands. Use `neura config set autoApprove false` to restore prompts. Use `/yes on` for a temporary change instead.
 
 You can also configure values directly.
 
@@ -235,7 +237,7 @@ If ChatGPT completes a request without text or a tool call, NeURA retries that r
 
 With the ChatGPT provider and a source checkout with dependencies installed, say or type "Fix your code, voice replies stop after one sentence." Include a specific symptom. NeURA sends the issue and requested source excerpts or diagnostics to ChatGPT. The repair tools can search, read and edit existing src TypeScript files in a temporary copy.
 
-The build and Node tests execute proposed code with your account permissions. The copy is not a security sandbox. With auto-approval enabled, nearby speech can trigger this workflow without confirmation. Disable auto-approval in setup to require confirmation before validation and installation.
+The build and Node tests execute proposed code with your account permissions. The copy is not a security sandbox. Typed and voice feature requests, repairs and Codex delegation follow Auto-approve. Ask first requires one approval covering coding, retries, testing and installation. During development the robot displays Coding, Testing or Installing and voice interruptions pause. Esc cancels development. In the same session, ask “Did you finish the feature?” for status or “Resume the feature” to retry.
 
 After validation, NeURA saves the previous source and compiled files under ~/.neura/repairs and prints the backup path. Restart to load the change. Repairs do not automatically commit or push.
 
@@ -244,18 +246,26 @@ After validation, NeURA saves the previous source and compiled files under ~/.ne
 In an interactive Windows session, say "What skills do you know?" or "Show the panel". The draggable Skill List opens on the right. Say "Hide the panel" or use the close button to dismiss it. /skills also refreshes the list. Other terminals receive a text listing.
 
 - "Learn how to write meeting summaries" asks ChatGPT for reusable Markdown instructions. NeURA checks the format, saves the skill under ~/.neura/skills, and reloads it immediately. The panel shows the new entry. This does not install software or grant permissions. "Undo the last skill" archives the most recent unmodified learned file after confirmation.
-- "Add a feature to count words in my notes" asks NeURA to develop the capability in a temporary copy of NeURA. You can describe the desired behavior in your own words. The installer supports changes to existing TypeScript files in src and Python files in voice. Review the proposal and press Y to permit a local build, test run and installation if checks pass. Proposed code runs with your account permissions. Existing tests cannot guarantee the new behavior. Restart after installation. "Roll back the last feature" restores backed-up files after confirmation if they are unchanged since installation.
+- "Add a feature to count words in my notes" asks NeURA to develop the capability in a temporary copy of NeURA. You can describe the desired behavior in your own words. The installer builds and tests the proposal, then installs it if checks pass. Temporary proposal and validation files share a marked working directory. Normal completion and cancellation remove it. On startup, NeURA retries cleanup for marked directories whose owning process has exited. Rollback backups are retained separately. Proposed code runs with your account permissions. Existing tests cannot guarantee the new behavior. Restart after installation. "Roll back the last feature" restores backed-up files if they are unchanged since installation.
 
-Skill drafting uses ChatGPT. Feature development and repair use NeURA?s configured model. They send the request and potentially relevant source or diagnostics to the service. Auto-approval applies to saving instructions. Code features and rollback require keyboard confirmation.
+Skill drafting uses ChatGPT. Feature development uses Codex. Repairs use Codex when available. They send the request and potentially relevant source or diagnostics to the service. Auto-approval applies to saving instructions. Rollback and skill removal follow Auto-approve.
 
 ### Windows folders
 
 Say "Create a folder named test on my desktop", then "Open it" and "Close it". NeURA uses Windows known folders and checks Explorer views. Closing a view leaves the folder on disk. Ambiguous or shared windows may require manual selection.
 
+### Restart NeURA
+
+Type `/restart` or say “Reboot yourself” in normal conversation. This closes the current conversation and relaunches NeURA with the same launch arguments and workspace. Windows stays running. In translation mode, stop translation first.
+
+### Silent translation
+
+Type `/translate` in the interactive terminal or say “Start silent translation mode” during voice mode. NeURA switches to offline Whisper microphone capture. Speak one sentence at a time in English or Korean. The terminal and left panel show the original and its translation without audio playback. The microphone keeps listening between sentences. Speech stays in the translator and bypasses chat and shell commands. Say “stop translation mode” or “cancel”, or press Esc in the terminal to return to chat. Installation is the same as for voice translation below.
+
 ### Offline Translation Mode
 
-Install native voice first, then run `npm run translation:install` once from the checkout with internet access. This installs two [Argos models](https://github.com/argosopentech/argospm-index) and CTranslate2 under %LOCALAPPDATA%\NeURA\translation. Restart NeURA. In Whisper voice mode say “start translation mode”, then “English and Korean” in either order. Speak one sentence at a time. The left panel shows the last 12 translations. Supertonic reads them aloud when selected. Say “stop translation mode” or “cancel” to return to chat. Closing the panel alone hides it until the next translation.
+Install native voice first, then run `npm run translation:install` once from the checkout with internet access. This installs two [Argos models](https://github.com/argosopentech/argospm-index) and CTranslate2 under %LOCALAPPDATA%\NeURA\translation. Restart NeURA. In Whisper voice mode say “activate translation mode” or “start translation mode”, then “English and Korean” in either order. Speak one sentence at a time. The left panel shows the last 12 translations. Supertonic reads them aloud when selected. Say “stop translation mode” or “cancel” to return to chat. Closing the panel alone hides it until the next translation.
 
-Only English and Korean are supported. Translation uses local neural models. While active, ordinary utterances bypass chat, command execution and conversation history. Language detection can be inaccurate on short or mixed-language phrases.
+Common voice controls, including “Activate Translation Node”, run locally. Unrecognized phrasing can reach the configured chat provider, which can request Translation Mode directly. Only English and Korean are supported. Translation uses local neural models. While active, ordinary utterances bypass chat, command execution and conversation history. Language detection can be inaccurate on short or mixed-language phrases.
 
 New configurations have no fixed agent step cap. Set Maximum agent steps in /setup or run `neura config set maxSteps 0` for unlimited steps on an existing installation. Positive limits count native model responses or staged proposal attempts. Codex manages its own internal steps. Cancellation, provider limits, validation and error handling still apply. Failed staged development stops the turn before further workspace actions. No draft is retained after failure.

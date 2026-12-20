@@ -154,6 +154,10 @@ export function nativeVoice(whisper, style, language = () => "en", meter) {
         prepareTranslation: () => send({ op: "translation" }),
         translate: async (text) => JSON.parse(await send({ op: "translate", text })),
         init: () => send({ op: "init", whisper, style }),
+        pauseWatch: async () => {
+            onSpeech = undefined;
+            await send({ op: "pause_watch" });
+        },
         watch: (interrupt, natural = false) => {
             onSpeech = interrupt;
             return send({ op: "watch", natural });

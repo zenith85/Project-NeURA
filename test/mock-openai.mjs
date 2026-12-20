@@ -8,6 +8,9 @@ const realFetch = globalThis.fetch;
 let params;
 const originalSpawn=cp.spawn;
 cp.spawn = (bin, args, options) => {
+  if(args.includes("--skip-git-repo-check")){
+    return originalSpawn(process.execPath,["-e",`process.stdin.resume();process.stdin.on('end',()=>console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'CODEX_FIXTURE_OK'}})))`],options);
+  }
   if(args.includes("--fixture-stdio")) return originalSpawn(bin,args,options);
   if(bin==="powershell.exe" && args.at(-1).includes("GetFolderPath('DesktopDirectory')"))
     return originalSpawn(bin,args,options);
@@ -74,6 +77,26 @@ globalThis.fetch = async (url, opts) => {
   assert.equal(path, "/v1/responses");
   const body = JSON.parse(opts.body);
   assert.equal(body.store, false);
+  if(body.input.at(-1).content?.includes("Add something to the interpreter fixture")){
+    const output=[{type:"function_call",name:"develop_neura",call_id:"incomplete",arguments:JSON.stringify({kind:"feature",task:"The user has not specified what feature. Ask what specific capability or change they'd like added; do not modify anything yet."})}];
+    return new Response("data: "+JSON.stringify({type:"response.completed",response:{output}})+"\n");
+  }
+  if(body.input.at(-1).content?.includes("Debug the parser fixture")){
+    const output=[{type:"function_call",name:"delegate_codex",call_id:"delegate",arguments:JSON.stringify({task:"Debug the parser fixture and run its tests."})}];
+    return new Response("data: "+JSON.stringify({type:"response.completed",response:{output}})+"\n");
+  }
+  if(process.env.NEURA_TEST_TRANSLATION || body.input.at(-1).content?.includes("Activate the mystery panel")){
+    const voice=!!process.env.NEURA_TEST_TRANSLATION;
+    assert.equal(body.tools.some(t=>t.name==="develop_neura"),false);
+    if(voice){
+      assert.match(body.input.at(-1).content,/interpret our conversation/);
+      assert.ok(body.tools.some(t=>t.name==="start_translation"));
+      assert.doesNotMatch(JSON.stringify(body.input),/Take a photo\./);
+    }
+    const output=[{type:"function_call",name:"develop_neura",call_id:"wrong",arguments:JSON.stringify({kind:"feature",task:"build a panel"})}];
+    if(voice) output.push({type:"function_call",name:"start_translation",call_id:"mode",arguments:"{}"});
+    return new Response("data: "+JSON.stringify({type:"response.completed",response:{output}})+"\n");
+  }
   if(body.input.at(-1).content==="write test notes") {
     const text=JSON.stringify({name:"Test notes",description:"Organize test notes",body:"Read the supplied notes and group observations by topic. Check that each observation is included."});
     return new Response("data: "+JSON.stringify({type:"response.completed",response:{output:[{type:"message",content:[{text}]}]}})+"\n");

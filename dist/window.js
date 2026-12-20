@@ -47,6 +47,27 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public class TerminalLayout {
+ delegate bool WindowVisitor(IntPtr h,IntPtr state);
+ [DllImport("user32.dll")] static extern bool EnumWindows(WindowVisitor visit,IntPtr state);
+ [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,System.Text.StringBuilder name,int length);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+ // A single Windows Terminal process can own several independent windows.
+ public static IntPtr Find(string marker,int[] hosts) {
+   IntPtr found=IntPtr.Zero;
+   int matches=0;
+   EnumWindows(delegate(IntPtr h,IntPtr state) {
+     if(!IsWindowVisible(h)) return true;
+     uint pid;
+     GetWindowThreadProcessId(h,out pid);
+     if(Array.IndexOf(hosts,(int)pid)<0) return true;
+     var name=new System.Text.StringBuilder(1024);
+     GetWindowText(h,name,name.Capacity);
+     if(name.ToString().Contains(marker)){found=h;matches++;}
+     return true;
+   },IntPtr.Zero);
+   return matches==1 ? found : IntPtr.Zero;
+ }
  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int mode);
  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int height,bool repaint);
  [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr h,[In,Out] int[] placement);
@@ -73,9 +94,13 @@ public class TerminalLayout {
 }
 "@
 [void][TerminalLayout]::SetThreadDpiAwarenessContext([IntPtr](-4))
-$p = @(Get-Process -Name WindowsTerminal,WindowsTerminalPreview,conhost,OpenConsole -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*${marker}*' })
-if ($p.Count -ne 1) { throw 'unidentified window' }
-$h=$p[0].MainWindowHandle
+$hosts=@(Get-Process -Name WindowsTerminal,WindowsTerminalPreview,conhost,OpenConsole -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+for($attempt=0;$attempt -lt 12;$attempt++){
+  $h=[TerminalLayout]::Find('${marker}',[int[]]$hosts)
+  if($h -ne [IntPtr]::Zero){break}
+  Start-Sleep -Milliseconds 50
+}
+if ($h -eq [IntPtr]::Zero) { throw 'unidentified window' }
 $a=[Windows.Forms.Screen]::FromHandle($h).WorkingArea
 $before=[TerminalLayout]::Snapshot($h)
 if ('${action}' -eq 'undo_window') {
@@ -113,6 +138,16 @@ if ('${action}' -eq 'undo_window') {
     if ([Math]::Abs($r.Right-$a.Right) -lt 20 -and $r.Left -gt $a.Left+20) { $x=$a.Right-$w }
   }
   if (![TerminalLayout]::MoveWindow($h,$x,$y,$w,$height,$true)) { throw 'move failed' }
+  if (!$resizing) {
+    $r=New-Object TerminalLayout+Rect
+    for($i=0;$i -lt 10;$i++){
+      if([TerminalLayout]::GetWindowRect($h,[ref]$r) -and
+        [Math]::Abs($r.Left-$x) -le 20 -and [Math]::Abs($r.Top-$y) -le 20 -and
+        [Math]::Abs($r.Right-($x+$w)) -le 20 -and [Math]::Abs($r.Bottom-($y+$height)) -le 20){break}
+      Start-Sleep -Milliseconds 50
+    }
+    if($i -eq 10){throw 'position constrained'}
+  }
   if ($resizing -and (![TerminalLayout]::GetWindowRect($h,[ref]$r) -or [Math]::Abs($r.Right-$r.Left-$w) -gt 20)) { throw 'size constrained' }
 }
 [Console]::Write($before)`;
@@ -137,8 +172,11 @@ if ('${action}' -eq 'undo_window') {
             return "Resized my terminal to " + percent + "% of the screen width.";
         return action === "maximize" ? "Maximized my terminal." : "Moved my terminal to the " + action + ".";
     }
-    catch {
+    catch (error) {
         signal?.throwIfAborted();
+        const detail = String(error.stderr || "");
+        if (!detail.includes("unidentified window"))
+            return "I couldn't position my terminal. " + (detail.split(/\r?\n/)[0].slice(0, 160) || "Windows did not complete the layout change.");
         return "I couldn't position my terminal. Keep my tab active and allow application titles.";
     }
 }

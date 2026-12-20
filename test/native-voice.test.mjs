@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -74,6 +74,15 @@ for (const local of [false, true]) test(
   },
 );
 
+const python = join(process.env.LOCALAPPDATA ?? "", "NeURA/speech/native/python.exe");
+test("short interruptions and cancellation during synthesis need no audio devices", {
+  skip: !existsSync(python),
+}, () => {
+  const result = spawnSync(python, [fileURLToPath(new URL("./native-cancel.py", import.meta.url))],
+    {encoding: "utf8", timeout: 10000});
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
 test(
   "GPU wake phrase interrupts playback and preserves the following command",
   {
@@ -93,7 +102,8 @@ test(
     ]();
     const send = (job) => child.stdin.write(JSON.stringify(job) + "\n");
     const read = async () => {
-      const v = JSON.parse((await lines.next()).value);
+      let v;
+      do { v = JSON.parse((await lines.next()).value); } while (v.event === "meter");
       assert.ok(!v.error, v.error);
       return v;
     };
@@ -167,4 +177,25 @@ test("speech skips commands, extensions and paths",async()=>{
   const {spokenText}=await import("../dist/nativeVoice.js");
   assert.equal(spokenText('Checking.{"action":"powershell","args":{"command":"Get-ChildItem"}}'),"Checking.");
   assert.doesNotMatch(spokenText("Found it.\nC:\\Users\\test\\file.json\nGet-ChildItem .\nfile.txt"),/Users|ChildItem|json|txt/);
+});
+
+test("natural speech interrupts both a change question and a protected feature result",{skip:process.platform!=="win32"}, t=>{
+  const home=mkdtempSync(join(tmpdir(),"neura-barge-"));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  mkdirSync(join(home,".neura"));
+  writeFileSync(join(home,".neura/config.json"),JSON.stringify({
+    provider:"ollama",model:"test",voice:"Supertonic R7",recognizer:"whisper",autoApprove:true
+  }));
+  const result=spawnSync(process.execPath,["--import",new URL("./mock-voice.mjs",import.meta.url).href,
+    fileURLToPath(new URL("../dist/index.js",import.meta.url))],{
+    cwd:home,input:"/voice natural\n/exit\n",encoding:"utf8",timeout:12000,
+    env:{...process.env,USERPROFILE:home,HOME:home,NEURA_PROVIDER:"ollama",NEURA_TEST_BARGE:"1",NEURA_REPAIR_TEST:"1"}
+  });
+  const log=result.stdout+result.stderr;
+  assert.equal(result.status,0,log);
+  assert.match(log,/Long technical report/,log);
+  assert.doesNotMatch(log,/SPOKEN .*Long technical report/);
+  assert.match(log,/SPOKEN Repairs are disabled during tests/,log);
+  assert.equal((log.match(/PLAYBACK CANCELLED/g)??[]).length,2,log);
+  assert.equal((log.match(/Interrupted\./g)??[]).length,2,log);
 });

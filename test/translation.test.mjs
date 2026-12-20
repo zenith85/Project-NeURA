@@ -32,3 +32,27 @@ test("missing models keep speech in pair selection until cancelled",async()=>{
   await mode.handle("Cancel",worker);
   assert.ok(!mode.enabled);
 });
+
+test("Whisper activation variants stay local and ask for a pair",async()=>{
+  for(const text of ["Activate Translation Node.", "Activate translation mode!", "Start translation node",
+    "Hey Neura, could you please turn on the translation mode?", "Translation node"]){
+    const replies=[];
+    const mode=new TranslationMode(async message=>{replies.push(message)},()=>{});
+    const worker={prepareTranslation:async()=>""};
+    assert.equal(await mode.handle(text,worker),true,text);
+    assert.match(replies[0],/Which two languages/);
+    await mode.handle("English, Korean.",worker);
+    assert.match(replies[1],/ready/);
+    assert.ok(await mode.handle("Deactivate Translation Node.",worker));
+    assert.equal(mode.enabled,false);
+    assert.equal(await mode.handle("Build a translation node.",worker),false);
+  }
+});
+
+test("text-only translation requests select the silent microphone workflow",async()=>{
+  const {silentTranslationRequest}=await import("../dist/translation.js");
+  for(const prompt of ["Start silent translation mode.", "Activate text-only translation node","/translate"])
+    assert.ok(silentTranslationRequest(prompt));
+  assert.equal(silentTranslationRequest("Can you build a silent translation mode?"),false);
+  assert.equal(silentTranslationRequest("Explain Silent Translation Mode."),false);
+});

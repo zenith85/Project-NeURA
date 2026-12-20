@@ -54,7 +54,7 @@ function Render-List($data) {
    $window.Title="NeURA Translation"
    $window.FindName("TitleText").Text="Translation"
    $window.FindName("Section").Text="NeURA   /   OFFLINE"
-   $window.FindName("Hint").Text="Say 'stop translation mode' to finish"
+   $window.FindName("Hint").Text=if ($data.silent) { "Say 'stop translation mode' or press Esc in the terminal" } else { "Say 'stop translation mode' to finish" }
  }
  $group=""
  foreach ($item in $data.items) {

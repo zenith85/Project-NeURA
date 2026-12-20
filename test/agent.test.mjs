@@ -71,3 +71,51 @@ test("recovery reports verified controls without leaking file data or replaying 
  assert.equal(log.duplicate("neura_control",{action:"photo"}),false);
  assert.equal(log.duplicate("neura_control",{action:"photo"}),true);
 });
+
+test("feature status and retries stay separate",async()=>{
+ const {developmentFollowup}=await import("../dist/agent.js");
+ assert.equal(developmentFollowup("Did you finish developing the feature?"),"status");
+ assert.equal(developmentFollowup("The latest feature I ask you to add."),"status");
+ assert.equal(developmentFollowup("Resume the feature."),"resume");
+ assert.equal(developmentFollowup("Add a feature to count words"),undefined);
+});
+
+test("an incomplete feature request collects its description once",async()=>{
+ const {featureIntake}=await import("../dist/agent.js");
+ const session=sessionFor([]);
+ assert.equal(featureIntake("Can you build a new feature?",session),"ask");
+ assert.equal(featureIntake("Yes.",session),"ask");
+ assert.equal(featureIntake("I want a silent interpreter window",session),"description");
+ assert.equal(featureIntake("Hello",session),undefined);
+ assert.equal(featureIntake("Make a feature",session),"ask");
+ assert.equal(featureIntake("Never mind",session),"cancel");
+});
+
+test("an unspecified addition is a question, not an executable proposal",async()=>{
+ const {featureIntake,featureQuestion,clarificationOnly}=await import("../dist/agent.js");
+ for(const raw of ["I want to add feature to it.","Add a new feature to Translation Mode.","I'd like to add a feature to that."]){
+   const session=sessionFor([]);
+   assert.equal(featureIntake(raw,session),"ask");
+   assert.match(featureQuestion(session,"Do you have feature called Translation mode?"),/add to Translation Mode/);
+   assert.equal(featureIntake("Go ahead",session),"ask");
+   assert.equal(featureIntake("Add a button for copying the translation",session),"description");
+   assert.equal(session.featureTarget,"Translation Mode");
+ }
+ assert.ok(clarificationOnly("Ask what specific capability or change they'd like added; do not modify anything yet."));
+ assert.equal(clarificationOnly("Add an export button to Translation Mode."),false);
+});
+
+test("failed alignment remains a built-in action after showing the skill panel",async()=>{
+ const {requestsDevelopment}=await import("../dist/agent.js");
+ const session=sessionFor([]);
+ const right=parseControl({action:"right"});
+ session.record(right,"I couldn't position my terminal.");
+ session.record(parseControl({action:"show_skills"}),"The panel is open.");
+ const text="I remember we added this feature.";
+ assert.equal(requestsDevelopment(text),false);
+ assert.match(session.layoutRecall(text),/built in/);
+ assert.deepEqual(session.shortcut("Try again."),{action:"right"});
+ session.record(right,"Moved my terminal to the right.");
+ assert.equal(session.layoutRecall(text),undefined);
+ assert.equal(session.shortcut("Try again."),undefined);
+});

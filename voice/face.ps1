@@ -56,6 +56,7 @@ $size = [Math]::Min(208, [Math]::Max(120, $area.Width * 0.1))
     <Rectangle Name="rightEye" Style="{StaticResource eye}" Canvas.Left="114" Canvas.Top="63"/>
     <Path Name="smile" Data="M 88,128 Q 100,139 112,128" StrokeThickness="5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
    </Canvas>
+   <TextBlock Name="stage" Canvas.Left="18" Canvas.Top="150" Width="164" FontSize="14" FontFamily="Segoe UI" FontWeight="Bold" TextAlignment="Center" Visibility="Hidden"/>
    <Canvas Name="meter" Canvas.Left="76" Canvas.Top="135"/>
   </Canvas>
  </Viewbox>
@@ -89,7 +90,9 @@ foreach ($eye in $eyes) {
     $eye.Effect.BlurRadius = 21
     $eye.Effect.Opacity = .55
 }
-$palette = @{ idle='#66F3E4'; listening='#55DFFF'; thinking='#BAA0FF'; speaking='#64F6DC'; happy='#87FFC1'; curious='#7DD5FF'; concerned='#FFB881' }
+$stage = $window.FindName('stage')
+$stages = @{ coding='CODING'; testing='TESTING'; installing='INSTALLING' }
+$palette = @{ coding='#FFC76B'; testing='#77C8FF'; installing='#85FFB4'; idle='#66F3E4'; listening='#55DFFF'; thinking='#BAA0FF'; speaking='#64F6DC'; happy='#87FFC1'; curious='#7DD5FF'; concerned='#FFB881' }
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $state = ''
 $nextBlink = 2.8
@@ -105,17 +108,25 @@ function Set-FaceState([string]$value) {
     }
     if (!$palette.ContainsKey($value) -or $script:state -eq $value) { return }
     $script:state = $value
+    $busy = $stages.ContainsKey($value)
+    if ($busy) {
+        $script:weatherUntil = 0
+        $weather.Visibility = 'Hidden'
+        $stage.Text = $stages[$value]
+        $stage.Visibility = 'Visible'
+    } else { $stage.Visibility = 'Hidden' }
     $color = if ($weatherUntil) { $palette.idle } else { $palette[$value] }
     $brush = [Windows.Media.BrushConverter]::new().ConvertFromString($color)
     foreach ($eye in $eyes) {
         $eye.Fill = $brush
         $eye.Effect.Color = $brush.Color
     }
+    $stage.Foreground = $brush
     $smile.Stroke = $brush
     foreach ($bar in $bars) { $bar.Fill = $brush }
     $talk = $value -in 'speaking','happy','curious','concerned'
-    $meter.Opacity = [int]($talk -or $value -eq 'thinking')
-    $smile.Opacity = [int](!$talk -and $value -ne 'thinking')
+    $meter.Opacity = [int]($busy -or $talk -or $value -eq 'thinking')
+    $smile.Opacity = [int](!$busy -and !$talk -and $value -ne 'thinking')
 }
 function Update-Face {
     $t = $clock.Elapsed.TotalSeconds
@@ -126,7 +137,7 @@ function Update-Face {
     }
     $dy = 2*[Math]::Sin($t*2)
     $dx = 0
-    if ($state -eq 'thinking') { $dx = 9*[Math]::Sin($t*2); $dy = -8 }
+    if ($stages.ContainsKey($state) -or $state -eq 'thinking') { $dx = 9*[Math]::Sin($t*2); $dy = -8 }
     if ($state -eq 'happy') { $dy = -5 + 3*[Math]::Sin($t*9) }
     if ($weatherUntil -and $t -ge $weatherUntil) {
         $script:weatherUntil = 0
@@ -169,7 +180,7 @@ function Update-Face {
         for ($i=0; $i -lt 7; $i++) {
             $v = [Math]::Abs([Math]::Sin($t*8 + $i*1.2))
             $h = 5 + (18-4*[Math]::Abs($i-3))*$v
-            if ($state -eq 'thinking') { $h = 5; $bars[$i].Opacity = .25 + .75*[Math]::Max(0,[Math]::Cos($t*5-$i)) }
+            if ($stages.ContainsKey($state) -or $state -eq 'thinking') { $h = 5; $bars[$i].Opacity = .25 + .75*[Math]::Max(0,[Math]::Cos($t*5-$i)) }
             else { $bars[$i].Opacity = 1 }
             $bars[$i].Height = $h
             [Windows.Controls.Canvas]::SetTop($bars[$i], -$h/2)

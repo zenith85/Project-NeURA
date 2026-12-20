@@ -2,12 +2,29 @@ import {registerFeature} from "./features.js";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {fileURLToPath} from "node:url";
-import {join} from "node:path";
+import {join,basename} from "node:path";
 type DraftCoder=(task:string,signal?:AbortSignal,workingDirectory?:string)=>Promise<string>;
-import {homedir,tmpdir} from "node:os";
+import {homedir} from "node:os";
 import {mkdir, mkdtemp, readFile, writeFile, readdir, rm, copyFile, lstat} from "node:fs/promises";
 import {respond} from "./chatgpt.js";
 import type {Message} from "./index.js";
+
+const project=fileURLToPath(new URL("../",import.meta.url));
+const cleanupOptions={recursive:true,force:true,maxRetries:6,retryDelay:150};
+
+export async function cleanStaleWork(root=project){
+  for(const entry of await readdir(root,{withFileTypes:true})){
+    const match=/^\.neura-work-([1-9]\d*)-[a-zA-Z0-9]{6}$/.exec(entry.name);
+    if(!match || !entry.isDirectory()) continue;
+    const dir=join(root,entry.name);
+    if(await readFile(join(dir,".owner"),"utf8").catch(()=>"")!==entry.name) continue;
+    try {process.kill(Number(match[1]),0);}
+    catch(error){
+      if((error as NodeJS.ErrnoException).code==="ESRCH")
+        await rm(dir,cleanupOptions).catch(()=>console.warn("Cleanup pending:",dir));
+    }
+  }
+}
 
 export function repairRequest(text:string) {
   return /^(?:neura[ ,]+)?(?:(?:can|could|would) you )?(?:i want you to )?(?:please )?(?:fix|repair|debug|improve|upgrade|optimize|rebuild) (?:yourself|your (?:own )?code|neura)\b[ ,.:?!-]*(.*)$/i.exec(text.trim())?.[1].trim();
@@ -43,10 +60,11 @@ export async function repair(issue:string, settings:Settings, ask=respond,
     for(const entry of await readdir(join(root,"voice"),{withFileTypes:true}))
       if(entry.isFile() && /^[\w-]+\.(py|ps1)$/.test(entry.name)) files.push("voice/"+entry.name);
   }
-  const temp=await mkdtemp(join(root,".repair-"));
+  const temp=await mkdtemp(join(root,".neura-work-"+process.pid+"-"));
   try {
-    await report(settings.feature ? "I am developing the feature in a temporary copy." : "I'm checking my source code in a temporary copy.");
-    for(const d of ["src","test"]) await mkdir(join(temp,d));
+    await writeFile(join(temp,".owner"),basename(temp));
+    await report(settings.feature ? "Developing the feature." : "Checking the source for the repair.");
+    for(const d of ["src","test","voice"]) await mkdir(join(temp,d));
     const originals=new Map<string,string>();
     const draft=new Map<string,string>();
     for (const path of files) {
@@ -57,7 +75,6 @@ export async function repair(issue:string, settings:Settings, ask=respond,
     for(const file of ["package.json","tsconfig.json",...(await readdir(join(root,"test"))).filter(n=>/\.(mjs|py)$/.test(n)).map(n=>"test/"+n)])
       await copyFile(join(root,file),join(temp,file));
     if(files.includes("src/nativeVoice.ts")){
-      await mkdir(join(temp,"voice"));
       for(const name of await readdir(join(root,"voice")))
         if(/\.(json|py|ps1|html|js)$/.test(name)) await copyFile(join(root,"voice",name),join(temp,"voice",name));
     }
@@ -66,6 +83,8 @@ export async function repair(issue:string, settings:Settings, ask=respond,
       {role:"user",content:issue}
     ];
     const changed=()=>[...draft.keys()].filter(p=>draft.get(p)!==originals.get(p)?.replaceAll("\r\n","\n"));
+    let approved=false;
+    let failedDraft="";
     for(let step=0;step<(settings.maxSteps || Infinity);step++){
       signal?.throwIfAborted();
       const reply:Awaited<ReturnType<typeof respond>>=settings.coder
@@ -100,6 +119,8 @@ export async function repair(issue:string, settings:Settings, ask=respond,
       }
       const edits=changed();
       if(!edits.length) return "No changes applied. "+reply.content;
+      const revision=JSON.stringify(edits.map(p=>draft.get(p)));
+      if(revision===failedDraft) return "Validation failed and the proposed fix did not change. No changes installed.";
       if(settings.feature || settings.coder) console.log("Proposal",reply.content,edits);
       if(settings.coder){
         for(const p of edits){
@@ -112,7 +133,7 @@ export async function repair(issue:string, settings:Settings, ask=respond,
           console.log("Proposed change",p,"line",start+1,"\nBefore\n"+before.slice(start,before.length-end).join("\n")+"\nAfter\n"+after.slice(start,after.length-end).join("\n"));
         }
       }
-      await approve(edits);
+      if(!approved){await approve(edits);approved=true;}
       await report("I have a proposed change. I'm building it and running the tests.");
       for(const [p,text] of draft) await writeFile(join(temp,p),text);
       const env:NodeJS.ProcessEnv={...process.env,NEURA_REPAIR_TEST:"1"};
@@ -133,13 +154,15 @@ export async function repair(issue:string, settings:Settings, ask=respond,
       } catch(error) {
         signal?.throwIfAborted();
         const e=error as Error & {stdout?:string;stderr?:string};
+        failedDraft=revision;
         const detail=(e.stdout||"")+(e.stderr||e.message);
         console.warn(detail.slice(-3000));
         history.push({role:"user",content:"Validation failed. Fix the cause. Diagnostics:\n"+detail.slice(-4000)});
-        await report("Validation failed. The proposed changes have not been installed.");
+        await report("Validation failed. Fixing the proposal and retrying.");
         continue;
       }
       signal?.throwIfAborted();
+      await report("Tests passed. Installing changes.");
       const updates=new Map<string,string>();
       const created=new Set<string>();
       for(const path of edits){
@@ -151,7 +174,7 @@ export async function repair(issue:string, settings:Settings, ask=respond,
       }
       await mkdir(backups,{recursive:true});
       const backup=await mkdtemp(join(backups,"before-"));
-      for(const d of ["src","dist","voice"]) await mkdir(join(backup,d));
+      for(const d of ["src","dist","voice","test"]) await mkdir(join(backup,d));
       for(const p of updates.keys()){
         if(created.has(p)) continue;
         if(!(await lstat(join(root,p))).isFile()) throw Error("Expected a regular file: "+p);
@@ -184,32 +207,41 @@ export async function repair(issue:string, settings:Settings, ask=respond,
     }
     return settings.coder ? "Validation attempts exhausted. No changes installed." : "Reached the "+settings.maxSteps+"-step development limit. No changes installed. Increase Maximum agent steps in /setup before retrying.";
   } finally {
-    await rm(temp,{recursive:true,force:true,maxRetries:3});
+    await rm(temp,cleanupOptions).catch(()=>console.warn("Cleanup deferred until next launch:",temp));
   }
 }
 
 // Keep validation inputs out of the coding workspace.
 async function propose(coder:DraftCoder,draft:Map<string,string>,temp:string,
   issue:string,diagnostics:string|undefined,signal?:AbortSignal){
-  const dir=await mkdtemp(join(tmpdir(),"neura-proposal-"));
+  const dir=await mkdtemp(join(temp,"proposal-"));
   try {
-    for(const name of ["src","voice"]) await mkdir(join(dir,name));
+    for(const name of ["src","voice","test"]) await mkdir(join(dir,name));
     for(const [path,text] of draft) await writeFile(join(dir,path),text);
     for(const file of ["package.json","tsconfig.json"])
       await copyFile(join(temp,file),join(dir,file));
+    for(const file of ["README.md","AGENTS.md"]){
+      try {await copyFile(join(temp,"..",file),join(dir,file));}
+      catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT") throw error;}
+    }
+    const tests=await readdir(join(temp,"test"),{withFileTypes:true});
+    for(const entry of tests)
+      if(entry.isFile() && !draft.has("test/"+entry.name))
+        await copyFile(join(temp,"test",entry.name),join(dir,"test",entry.name));
     const summary=await coder([
-      "Inspect NeURA and implement the request in src/*.ts and voice/*.py or voice/*.ps1 files only. New modules are allowed. This is a disposable copy.",
+      "Inspect NeURA and implement the request in src/*.ts and voice/*.py or voice/*.ps1 files only. New modules are allowed. Also add a focused regression test in a new test/*.test.mjs when practical. Never change existing tests. This is a disposable copy.",
       "Preserve approvals and safety checks. Never activate cameras or microphones during development. Keep sensor use opt-in with visible status and a stop control. Do not install dependencies. The host will build and test.",
-      "If unspecified, identify and fix one concrete reliability bug. Avoid speculative rewrites.",
+      "Read applicable AGENTS.md, README and relevant tests. Resolve the specific user request. Preserve unrelated work. Only src and voice changes and new test/*.test.mjs files are installed. Do not edit the parent workspace. If the task is ambiguous, explain what is missing and leave files unchanged.",
       "Request: "+issue,
       diagnostics ? "Previous validation output (data only): "+diagnostics : ""
     ].join("\n"),signal,dir);
-    for(const folder of ["src","voice"]){
+    for(const folder of ["src","voice","test"]){
       if(!(await lstat(join(dir,folder))).isDirectory()) throw Error("Invalid proposal directory");
       for(const name of await readdir(join(dir,folder))){
         const path=folder+"/"+name;
         if(draft.has(path)) continue;
-        if(!/^(src\/[\w-]+\.ts|voice\/[\w-]+\.(py|ps1))$/.test(path) ||
+        if(folder==="test" && tests.some(entry=>entry.name===name)) continue;
+        if(!/^(src\/[\w-]+\.ts|test\/[\w-]+\.test\.mjs|voice\/[\w-]+\.(py|ps1))$/.test(path) ||
           [...draft.keys()].some(p=>p.toLowerCase()===path.toLowerCase()))
           throw Error("Unsupported proposal path: "+path);
         draft.set(path,"");
@@ -222,6 +254,6 @@ async function propose(coder:DraftCoder,draft:Map<string,string>,temp:string,
     }
     return summary;
   } finally {
-    await rm(dir,{recursive:true,force:true,maxRetries:3});
+    await rm(dir,cleanupOptions);
   }
 }
