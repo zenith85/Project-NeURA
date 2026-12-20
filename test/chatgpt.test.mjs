@@ -133,7 +133,7 @@ test("browser consent and NeURA's own tool loop with a simulated OpenAI service"
       cwd: dir, encoding: "utf8", input: "/voice normal\nn\n/exit\n", timeout: 12000,
       env: {...process.env, USERPROFILE:dir, HOME:dir, NEURA_PROVIDER:"chatgpt", NEURA_TEST_CODEX:"1"}
     });
-    assert.match(handoff.stdout,/Let NeURA work .*Fix the empty retry test/,handoff.stdout+handoff.stderr);
+    assert.match(handoff.stdout,/Let Codex CLI edit and run commands .*Fix the empty retry test/,handoff.stdout+handoff.stderr);
     assert.equal((handoff.stderr.match(/Retrying once/g)??[]).length,0,handoff.stdout+handoff.stderr);
     assert.doesNotMatch(handoff.stdout,/Codex is working|NEURA_TOOL_OK/);
     assert.match(voice.stdout, /WEB SEARCH INTERRUPTED/);

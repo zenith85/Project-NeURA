@@ -33,6 +33,8 @@ export function controlArgs(layout:WindowCommand){
 export class AgentSession {
   lastFolder?:string;
   private recent:string[]=[];
+  lastDevelopment?:{kind:"feature"|"repair";topic:string};
+  nativeTask=false;
   requestedCodexTask=false;
   private focus?: "window"|"panel";
   private previous?:WindowCommand;

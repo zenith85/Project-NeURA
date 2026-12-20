@@ -12,7 +12,9 @@ A Brave Search key configured under `/setup` option 9 takes precedence and enabl
 
 Voice and text use the same controls. Try ?Move your terminal to the right and then make it occupy 25% of the screen.? For relative changes, try ?Make it a little smaller?, ?A little more?, then ?Go back to how you were?. NeURA keeps up to 12 previous terminal layouts in the current conversation. Undo applies to the same terminal window only.
 
-Give NeURA the task directly. It uses the selected model and its own tools to plan, search, edit and test. Independent reads can run together. Changes and approvals run in order. Say “try again” to resume an unfinished request. Use `/agent <task>` to review the task before it starts. The old `/codex` spelling is a compatibility alias for the same native workflow. NeURA does not launch Codex.
+Give NeURA the task directly. It uses the selected model and its own tools to plan, search, edit and test. Independent reads can run together. Changes and approvals run in order. Say “try again” to resume an unfinished request. Use `/agent <task>` to review the task before it starts. Use `/codex <task>` or say “Use Codex to …” for the installed Codex CLI. After keyboard confirmation, Codex executes the task in the current folder with workspace-write access using its own account and model settings. It can edit files and execute commands. Use `codex login` first.
+
+For NeURA self-development, say “add a feature to …” or “fix yourself …”. NeURA prefers the installed Codex CLI for a disposable proposal and uses its native workflow if unavailable. Review the proposed changes before allowing tests and installation. Codex proposals can add and edit TypeScript modules under src and Python or PowerShell scripts under voice. Use the workspace command for broader changes such as dependencies. Voice and chat processing use the configured NeURA provider outside delegated tasks.
 
 ## MCP tools
 
@@ -256,4 +258,4 @@ Install native voice first, then run `npm run translation:install` once from the
 
 Only English and Korean are supported. Translation uses local neural models. While active, ordinary utterances bypass chat, command execution and conversation history. Language detection can be inaccurate on short or mixed-language phrases.
 
-Staged development and chat each use the Maximum agent steps setting in /setup. Each model response consumes one step even when it contains several tool calls. Failed staged development stops the turn before further workspace actions. No draft is retained after failure.
+New configurations have no fixed agent step cap. Set Maximum agent steps in /setup or run `neura config set maxSteps 0` for unlimited steps on an existing installation. Positive limits count native model responses or staged proposal attempts. Codex manages its own internal steps. Cancellation, provider limits, validation and error handling still apply. Failed staged development stops the turn before further workspace actions. No draft is retained after failure.

@@ -29,6 +29,8 @@ export function controlArgs(layout) {
 export class AgentSession {
     lastFolder;
     recent = [];
+    lastDevelopment;
+    nativeTask = false;
     requestedCodexTask = false;
     focus;
     previous;

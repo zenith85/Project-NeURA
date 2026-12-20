@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { codexExecutable, runCodex } from "./codex.js";
 import { TranslationMode } from "./translation.js";
 import { showTranslation, libraryAction, showPanel, hidePanel, draftSkill, saveSkill, undoSkill } from "./library.js";
 import { features, rollback } from "./features.js";
@@ -528,9 +529,11 @@ async function runAgent(options, messages = createConversation(), signal, onAssi
             const status = (library.kind === "learn" ? "Learning " : library.kind === "repair" ? "Repairing " : "Developing ") + library.topic;
             await panel(status);
             if (library.kind === "feature" || library.kind === "repair") {
-                await confirm("Let NeURA inspect and edit a temporary copy of NeURA for " + JSON.stringify(library.topic) + "?", { yes: false, turnSignal: signal });
+                session.lastDevelopment = { kind: library.kind, topic: library.topic };
+                const coder = codexExecutable() ? runCodex : undefined;
+                await confirm("Let " + (coder ? "Codex CLI" : "NeURA") + " inspect and edit a temporary copy of NeURA for " + JSON.stringify(library.topic) + "?", { yes: false, turnSignal: signal });
                 const result = await repair(library.topic, {
-                    feature: library.kind === "feature", model: options.model, maxSteps: options.maxSteps, signal,
+                    coder, feature: library.kind === "feature", model: options.model, maxSteps: options.maxSteps, signal,
                     report: async (text) => { await panel(text, false); await say(text); },
                     approve: async (files) => {
                         await say("Please review the proposed changes in the terminal. Press Y to allow local testing and installation.");
@@ -646,6 +649,7 @@ async function runAgent(options, messages = createConversation(), signal, onAssi
         await sayLocal(result, spoken);
         return;
     }
+    const nativeAgent = /^\/agent(?:\s|$)/i.test(options.prompt.trim()) || (session.requestedCodexTask && session.nativeTask);
     const local = codexRequest(options.prompt, messages);
     if (session.requestedCodexTask && /^(?:cancel|never ?mind|no|stop)[.!?]*$/i.test(options.prompt)) {
         session.requestedCodexTask = false;
@@ -660,19 +664,42 @@ async function runAgent(options, messages = createConversation(), signal, onAssi
     }
     if (local?.kind === "codex") {
         if (!local.task) {
+            session.nativeTask = nativeAgent;
             session.requestedCodexTask = true;
             await sayLocal("What should I work on? Give me the task or cancel.");
             return;
         }
+        if (!nativeAgent) {
+            if (/^(?:build|implement|finish|develop) (?:this|that|the) (?:feature|skill)[.!?]*$/i.test(local.task)) {
+                if (session.lastDevelopment)
+                    await sayLocal(await develop(session.lastDevelopment));
+                else
+                    await sayLocal("Describe the feature you want Codex to build for NeURA.");
+                return;
+            }
+            const staged = libraryAction(local.task);
+            const fix = repairRequest(local.task);
+            if (staged?.kind === "feature" || fix !== undefined) {
+                await sayLocal(await develop(staged?.kind === "feature" ? staged : { kind: "repair", topic: fix || local.task }));
+                return;
+            }
+        }
         await onAssistantText?.("Review the task in the terminal. Press Y to approve or N to cancel.");
         try {
-            await confirm("Let NeURA work in " + cwd + " on " + JSON.stringify(local.task) + "?", { yes: false, turnSignal: signal });
+            await confirm((nativeAgent ? "Let NeURA work in " : "Let Codex CLI edit and run commands in ") + cwd + " on " + JSON.stringify(local.task) + "?", { yes: false, turnSignal: signal });
         }
         catch (error) {
             if (toMessage(error) !== "Declined.")
                 throw error;
             forgetRequest(messages);
             await sayLocal("Cancelled.");
+            return;
+        }
+        if (!nativeAgent) {
+            printDim("Codex is working in " + cwd);
+            const result = await runCodex(local.task, signal, cwd);
+            session.clearPending();
+            await sayLocal(result);
             return;
         }
         options = { ...options, prompt: local.task };
@@ -796,7 +823,8 @@ async function runAgent(options, messages = createConversation(), signal, onAssi
             printAssistant(developmentFailure);
             await finishReply(developmentFailure);
         };
-        for (let step = 1; step <= options.maxSteps; step++) {
+        const budget = options.maxSteps || Infinity;
+        for (let step = 1; step <= budget; step++) {
             signal?.throwIfAborted();
             const thinking = startActivity(options.cueMode === "off" ? "" : options.thinkingLabel ?? cues[nextCue++ % cues.length]);
             const stream = { mode: "pending", printed: false };
@@ -872,7 +900,7 @@ async function runAgent(options, messages = createConversation(), signal, onAssi
             const candidate = !nativeOnly && response.content.trimStart().startsWith("{") ? parseAction(response.content) : undefined;
             const answer = candidate?.action === "final" ? candidate.message : response.content;
             if (wantsAction && !response.tool_calls?.length && candidate?.action !== "tool" && unfinishedAction(answer)) {
-                if (actionRetries++ === 0 && step < options.maxSteps) {
+                if (actionRetries++ === 0 && step < budget) {
                     messages.push({ role: "user", content: "Your last response only announced work. Continue the original request now using the available tools. Inspect prior results first. Do not repeat completed actions or bypass approvals. If blocked, give the concrete blocker or ask for missing information." });
                     continue;
                 }
@@ -2140,7 +2168,7 @@ function printStatus(options) {
         }
         lines.push(branch + row("└─ " + auth));
     }
-    lines.push("├─ Agent", "│  ├─ Approvals  " + (options.yes ? "Automatic" : "Ask first") + "  /yes", "│  ├─ Maximum steps  " + options.maxSteps, "│  └─ Shell timeout  " + options.shellTimeout / 1000 + " seconds", "├─ Tools", "│  ├─ Web search  " + searchStatus(options), "│  ├─ Recognition  " + recognizerName(options), "│  ├─ Interruptions  " + (liveByDefault(options) ? "Live" : "Keyboard only") + "  /voice live", "│  ├─ Reply language  " + languageName() + "  /language", "│  ├─ Thinking cues  " + (options.cueMode ?? "spoken"), "│  ├─ Spoken replies  " + (process.platform === "win32" ? (options.voice ?? "Windows default") + "  /voice" : "Requires Windows"), "│  └─ Skills loaded  " + (options.skillsEnabled === false ? "Disabled" : loadedSkills.length) + "  /skills", "└─ Workspace", "   ├─ Folder  " + cwd, "   └─ Memory  " + (options.memoryEnabled === false ? "Disabled" : memoryContext ? "Loaded" : "Not loaded"));
+    lines.push("├─ Agent", "│  ├─ Approvals  " + (options.yes ? "Automatic" : "Ask first") + "  /yes", "│  ├─ Maximum steps  " + (options.maxSteps || "Unlimited"), "│  └─ Shell timeout  " + options.shellTimeout / 1000 + " seconds", "├─ Tools", "│  ├─ Web search  " + searchStatus(options), "│  ├─ Recognition  " + recognizerName(options), "│  ├─ Interruptions  " + (liveByDefault(options) ? "Live" : "Keyboard only") + "  /voice live", "│  ├─ Reply language  " + languageName() + "  /language", "│  ├─ Thinking cues  " + (options.cueMode ?? "spoken"), "│  ├─ Spoken replies  " + (process.platform === "win32" ? (options.voice ?? "Windows default") + "  /voice" : "Requires Windows"), "│  └─ Skills loaded  " + (options.skillsEnabled === false ? "Disabled" : loadedSkills.length) + "  /skills", "└─ Workspace", "   ├─ Folder  " + cwd, "   └─ Memory  " + (options.memoryEnabled === false ? "Disabled" : memoryContext ? "Loaded" : "Not loaded"));
     console.log(lines.join("\n"));
 }
 function printInteractiveHelp() {
@@ -2173,6 +2201,7 @@ function printInteractiveHelp() {
   /memories                 list saved notes
   /forget <number>          delete a saved note
   /photo                    save one webcam photo after confirmation
+  /codex <task>             review and run a task with Codex CLI
   /agent <task>             review and run a task with NeURA
   /mcp                      inspect configured MCP tools
   /screen [question]        send one primary screen image to ChatGPT
@@ -2280,7 +2309,7 @@ async function setup(existing) {
         return value;
     };
     const limit = async (label, presets, maximum) => {
-        const n = await pick(label, [...presets.map(String), "Custom"]);
+        const n = await pick(label, [...presets.map(n => n === 0 ? "Unlimited" : String(n)), "Custom"]);
         if (n <= presets.length)
             return presets[n - 1];
         const value = Number(await text(label));
@@ -2351,7 +2380,7 @@ async function setup(existing) {
             const providers = ["anthropic", "openai", "ollama", "chatgpt"];
             const entries = ["Claude (Anthropic API key)", "OpenAI API (API key)", "Local (Ollama)", "ChatGPT (browser sign-in)"]
                 .map((label, i) => label + (existsSync(configPath) && providers[i] === cfg.provider ? "  [active]" : ""));
-            entries.push("Model  ·  " + cfg.model, "Approvals  ·  " + (cfg.autoApprove ? "Automatic" : "Ask first"), "Maximum agent steps  ·  " + cfg.maxSteps, "Shell timeout  ·  " + cfg.shellTimeout / 1000 + " seconds", "Web search  ·  " + searchStatus(cfg), "Voice  ·  " + recognizerName(cfg) + " / " + (cfg.voice ?? "Windows default"), "Skills  ·  " + (cfg.skillsEnabled === false ? "Off" : "On"), "Memory  ·  " + (cfg.memoryEnabled === false ? "Off" : "On"), "Updates  ·  " + (cfg.repoUrl ? cfg.releaseBranch : "Off"), "Reply language  ·  " + (cfg.language === "ko" ? "Korean" : "English"));
+            entries.push("Model  ·  " + cfg.model, "Approvals  ·  " + (cfg.autoApprove ? "Automatic" : "Ask first"), "Maximum agent steps  ·  " + (cfg.maxSteps || "Unlimited"), "Shell timeout  ·  " + cfg.shellTimeout / 1000 + " seconds", "Web search  ·  " + searchStatus(cfg), "Voice  ·  " + recognizerName(cfg) + " / " + (cfg.voice ?? "Windows default"), "Skills  ·  " + (cfg.skillsEnabled === false ? "Off" : "On"), "Memory  ·  " + (cfg.memoryEnabled === false ? "Off" : "On"), "Updates  ·  " + (cfg.repoUrl ? cfg.releaseBranch : "Off"), "Reply language  ·  " + (cfg.language === "ko" ? "Korean" : "English"));
             const n = await choose(prompt, "NeURA Setup", entries, "Done");
             if (!n)
                 return;
@@ -2369,7 +2398,7 @@ async function setup(existing) {
                     cfg.autoApprove = choice === 2;
                 }
                 else if (n === 7)
-                    cfg.maxSteps = await limit("Maximum agent steps", [6, 12, 24, 50, 100], 10000);
+                    cfg.maxSteps = await limit("Maximum agent steps", [6, 12, 24, 50, 100, 0], 10000);
                 else if (n === 8)
                     cfg.shellTimeout = 1000 * await limit("Shell timeout in seconds", [30, 60, 120, 300, 600], 2147483);
                 else if (n === 9)
@@ -2742,7 +2771,7 @@ async function loadConfig() {
     const fallback = {
         provider: "anthropic",
         model: providerDefaults.anthropic.model,
-        maxSteps: 32,
+        maxSteps: 0,
         shellTimeout: 600_000,
         releaseBranch: "release",
         repoUrl: ""
@@ -2769,7 +2798,7 @@ async function loadConfig() {
         memoryDir: typeof parsed.memoryDir === "string" && path.isAbsolute(parsed.memoryDir) ? parsed.memoryDir : undefined,
         memoryEnabled: parsed.memoryEnabled !== false,
         searchApiKey: parsed.searchApiKey,
-        maxSteps: parsed.maxSteps || fallback.maxSteps,
+        maxSteps: parsed.maxSteps ?? fallback.maxSteps,
         shellTimeout: parsed.shellTimeout || fallback.shellTimeout,
         releaseBranch: parsed.releaseBranch || fallback.releaseBranch,
         repoUrl: parsed.repoUrl || fallback.repoUrl
@@ -3660,7 +3689,7 @@ Options:
   --provider <name>      temporarily change provider
   --host <url>           temporarily change host
   --api-key <token>      temporarily change API key
-  --max-steps <n>        max agent steps
+  --max-steps <n>        max agent steps (0 for unlimited)
   --desktop              show startup tree, preload Qwen and start natural voice
   --natural-voice        start interactive sessions in natural voice mode
   -y, --yes              auto-approve file edits and shell commands

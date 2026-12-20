@@ -63,13 +63,18 @@ test("self repair routes directly and retries compiler failures",{skip:!!process
     assert.notEqual(dir,root);
     if(calls++) assert.match(prompt,/TS\d+/);
     await writeFile(join(dir,"src/index.ts"),calls===1?"export const x=;":"export const x=2;");
+    await writeFile(join(dir,"src/helper.ts"),"export const helper=1;");
     return "updated x";
   };
   const approve=async()=>{
     approvals++;
     assert.equal(await readFile(join(root,"src/index.ts"),"utf8"),"export const x=1;");
   };
-  const result=await repair("fix yourself",{coder,approve,report:async()=>{}},undefined,root,join(root,"backup"));
+  const result=await repair("fix yourself",{feature:true,maxSteps:0,coder,approve,report:async()=>{}},undefined,root,join(root,"backup"));
   assert.match(result,/Build and tests passed/);
   assert.equal(approvals,2);
+  assert.match(await readFile(join(root,"dist/helper.js"),"utf8"),/helper/);
+  await rollback(join(root,"backup"),root);
+  for(const file of ["src/helper.ts","dist/helper.js"])
+    await assert.rejects(readFile(join(root,file)),{code:"ENOENT"});
 });
